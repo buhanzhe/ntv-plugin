@@ -117,6 +117,7 @@ cp libpython3.11.so "$output/lib/libpython3.11.so"
 cp "$python_src/LICENSE" "$output/lib/python3.11/LICENSE.txt"
 cp "$openssl/LICENSE.txt" "$output/lib/python3.11/OPENSSL-LICENSE.txt"
 cp "$cache/libffi-3.4.8/LICENSE" "$output/lib/python3.11/LIBFFI-LICENSE.txt"
+bash "$source_dir/build-extensions-arm32.sh" "$output" "$cache/extensions" "$toolchain" "$python_src" "$target"
 
 python3 - "$source_dir/../build-jar.py" "$cache" "$output/lib/python3.11" "$cc" "$flags" "$link_flags" <<'PY'
 import pathlib

@@ -36,6 +36,7 @@ import xiao.bu.tv.jar.ChannelPlugin;
 /** Standard MPD playback using BL's ExoPlayer core and the shared nTv HTTP transport. */
 final class BoxDashPlayer extends FrameLayout {
     interface Failure { void failed(String reason); }
+    interface Completion { boolean advance(); }
     private final SimpleExoPlayer player;
     private final DefaultTrackSelector selector;
     private final TextureView surface;
@@ -49,8 +50,9 @@ final class BoxDashPlayer extends FrameLayout {
     private int width, height;
 
     BoxDashPlayer(BlUi ui, ChannelPlugin.PlayerUiHost host, BoxHttp http, BoxSource source,
-                  String url, JSONObject headers, String title, Runnable episodes, Runnable routes,
-                  ChannelPlugin.NativePage page, Runnable playbackStarted, Failure onFailure) {
+                  String url, JSONObject headers, String title, boolean showControlsOnStart, Runnable episodes,
+                  Runnable routes, ChannelPlugin.NativePage page, Runnable playbackStarted, Completion playbackEnded,
+                  Failure onFailure) {
         super(ui.context);
         setBackgroundColor(0xff000000);
         setContentDescription("TVBox 播放器");
@@ -112,7 +114,6 @@ final class BoxDashPlayer extends FrameLayout {
             @Override public void onRenderedFirstFrame() {
                 rendered = true;
                 describeVideo();
-                controls.show();
             }
         });
         player.addListener(new Player.DefaultEventListener() {
@@ -120,9 +121,10 @@ final class BoxDashPlayer extends FrameLayout {
                 if (closed) return;
                 describeVideo();
                 if (ready && state == Player.STATE_READY) playbackStarted.run();
-                if (state == Player.STATE_ENDED) {
+                if (state == Player.STATE_ENDED && wantPlaying) {
                     wantPlaying = false;
-                    controls.show();
+                    if (ready && player.getDuration() > 0 && playbackEnded.advance()) controls.hide();
+                    else controls.show();
                 }
             }
             @Override public void onPlayerError(ExoPlaybackException error) {
@@ -140,7 +142,7 @@ final class BoxDashPlayer extends FrameLayout {
         DataSource.Factory transport = () -> new SharedSource(http, source, headers, calls);
         player.prepare(new DashMediaSource.Factory(transport).createMediaSource(Uri.parse(url)));
         player.setPlayWhenReady(true);
-        controls.show();
+        if (showControlsOnStart) controls.show();
         requestFocus();
     }
 

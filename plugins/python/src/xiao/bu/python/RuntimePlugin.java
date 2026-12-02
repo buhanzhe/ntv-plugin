@@ -14,22 +14,40 @@ import xiao.bu.tv.jar.PythonPlugin;
 public final class RuntimePlugin implements PythonPlugin {
     public void initialize(Context context, File archive) throws Exception {
         File directory = new File(context.getFilesDir(), "python-runtime/" + archive.getName());
+        File stamp = new File(directory, ".extracted");
+        File lib = new File(directory, "lib");
+        boolean immutable = archive.getName().matches("[a-f0-9]{64}\\.jar") && !archive.canWrite();
+        if (!immutable || !stamp.isFile() || !new File(lib, "libntvpython.so").isFile()
+                || !new File(directory, "ntv_spiders.py").isFile()) extract(archive, directory, stamp);
+        String[] libraries = new File(lib, "libpython3.11.so").isFile()
+                ? new String[]{"python3.11", "ntvpython"}
+                : new String[]{"crypto_python", "ssl_python", "sqlite3_python", "python3.14", "ntvpython"};
+        for (String name : libraries) System.load(new File(lib, "lib" + name + ".so").getAbsolutePath());
+        start(directory.getCanonicalPath());
+        if (immutable) {
+            try { stamp.createNewFile(); } catch (IOException ignored) { }
+        }
+    }
+
+    private static void extract(File archive, File directory, File stamp) throws IOException {
+        if (stamp.exists() && !stamp.delete()) throw new IOException("无法刷新 Python 缓存");
         String root = directory.getCanonicalPath();
         long expanded = 0;
+        byte[] buffer = new byte[16384];
         try (ZipFile zip = new ZipFile(archive)) {
             Enumeration<? extends ZipEntry> entries = zip.entries();
             while (entries.hasMoreElements()) {
                 ZipEntry entry = entries.nextElement();
                 if (entry.isDirectory() || !entry.getName().startsWith("runtime/")) continue;
                 File target = new File(directory, entry.getName().substring("runtime/".length()));
-                if (!target.getCanonicalPath().startsWith(root + File.separator))
+                String path = target.getCanonicalPath();
+                if (!path.startsWith(root + File.separator) || path.equals(root + File.separator + stamp.getName()))
                     throw new IOException("Python 插件条目路径无效");
                 File parent = target.getParentFile();
                 if (!parent.isDirectory() && !parent.mkdirs()) throw new IOException("无法准备 Python 文件");
                 File temp = File.createTempFile("python-", ".tmp", parent);
                 try {
                     try (InputStream input = zip.getInputStream(entry); FileOutputStream out = new FileOutputStream(temp)) {
-                        byte[] buffer = new byte[16384];
                         int count;
                         while ((count = input.read(buffer)) != -1) {
                             expanded += count;
@@ -43,12 +61,6 @@ public final class RuntimePlugin implements PythonPlugin {
                 }
             }
         }
-        File lib = new File(directory, "lib");
-        String[] libraries = new File(lib, "libpython3.11.so").isFile()
-                ? new String[]{"python3.11", "ntvpython"}
-                : new String[]{"crypto_python", "ssl_python", "sqlite3_python", "python3.14", "ntvpython"};
-        for (String name : libraries) System.load(new File(lib, "lib" + name + ".so").getAbsolutePath());
-        start(root);
     }
 
     public JSONObject invoke(JSONObject request) throws Exception {

@@ -9,6 +9,7 @@ import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.TextUtils;
 import android.view.FocusFinder;
 import android.view.Gravity;
@@ -58,6 +59,7 @@ import xiao.bu.tv.jar.ChannelPlugin;
 public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePage {
     private static final int VIDEO_COLUMNS = 4;
     private static final int MAX_HISTORY = 16;
+    private static final long EXIT_BACK_WINDOW_MS = 2000L;
     private static final int SEARCH_RESULTS_PER_SITE = 12;
     private static final int MAX_SEARCH_RESULTS = 160;
     private static final int HEADER_ITEM_HEIGHT = 48;
@@ -77,14 +79,23 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         final boolean landing;
         final Runnable render;
         int selection;
+        long selectedSearchHit = AdapterView.INVALID_ROW_ID;
+        boolean headerCategory;
         SearchRun search;
         List<Choice> stationChoices = Collections.emptyList();
+        List<BoxSource.Site> stationSites;
+        Screen homeStations;
+        BoxSource.Site homeSite;
 
         Screen(Tab tab, String title, boolean landing, Runnable render) {
             this.tab = tab;
             this.title = title;
             this.landing = landing;
             this.render = render;
+        }
+
+        boolean isHome() {
+            return tab == Tab.HOME && landing;
         }
     }
 
@@ -164,28 +175,36 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
             if (hits.size() > MAX_SEARCH_RESULTS) ids.remove(hits.remove(MAX_SEARCH_RESULTS).key);
             return true;
         }
+
+        int positionOf(long id) {
+            for (int index = 0; index < hits.size(); index++) {
+                if (hits.get(index).stableId == id) return index;
+            }
+            return -1;
+        }
     }
 
     private static final class PlayLine {
         final String name, vodId;
+        final boolean music;
         final List<Episode> episodes = new ArrayList<>();
 
-        PlayLine(String name, String vodId) {
+        PlayLine(String name, String vodId, boolean music) {
             this.name = name;
             this.vodId = vodId;
+            this.music = music;
         }
     }
 
     private static final class Episode {
         final BoxSource.Site site;
-        final String title, flag, id, playerTitle;
+        final String title, flag, id;
 
-        Episode(BoxSource.Site site, String title, String flag, String id, String playerTitle) {
+        Episode(BoxSource.Site site, String title, String flag, String id) {
             this.site = site;
             this.title = title;
             this.flag = flag;
             this.id = id;
-            this.playerTitle = playerTitle;
         }
     }
 
@@ -298,9 +317,12 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     private SiteHome currentSite;
     private String configUrl;
     private Future<?> pending;
+    private boolean pendingAutoAdvance;
     private BoxSource pendingHome;
     private Dialog loadingDialog;
     private String statusBeforeInlineLoading;
+    private long exitBackPressedAt;
+    private Toast exitPrompt;
     private volatile boolean disposed;
     private int generation;
     private android.content.SharedPreferences authorizationPreferences;
@@ -337,6 +359,11 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                 ? Math.min(640, Math.max(320, screenWidth / 3)) : 640;
         art = new BoxArt(context, assets, http, thumbnailEdge);
         container = new FrameLayout(context) {
+            @Override protected void onVisibilityChanged(View changedView, int visibility) {
+                super.onVisibilityChanged(changedView, visibility);
+                if (changedView == this && visibility == View.VISIBLE && pendingAutoAdvance) cancelPending();
+            }
+
             @Override public boolean dispatchKeyEvent(KeyEvent event) {
                 boolean hadFocus=hasFocus();
                 if(super.dispatchKeyEvent(event))return true;
@@ -358,9 +385,9 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         root = new LinearLayout(context) {
             @Override public boolean dispatchKeyEvent(KeyEvent event) {
                 int direction = focusDirection(event.getKeyCode());
-                if (homePage != null && event.getAction() == KeyEvent.ACTION_DOWN
-                        && event.getRepeatCount() == 0 && event.getKeyCode() != KeyEvent.KEYCODE_BACK) {
-                    homePage.restartRotation();
+                if (event.getAction() == KeyEvent.ACTION_DOWN && event.getKeyCode() != KeyEvent.KEYCODE_BACK) {
+                    resetExitPrompt();
+                    if (homePage != null && event.getRepeatCount() == 0) homePage.restartRotation();
                 }
                 if(event.getAction()==KeyEvent.ACTION_DOWN&&findFocus()==null
                         &&(direction!=0||event.getKeyCode()==KeyEvent.KEYCODE_DPAD_CENTER
@@ -382,6 +409,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
             }
             @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
                 int action = event.getActionMasked();
+                if (action == android.view.MotionEvent.ACTION_DOWN) resetExitPrompt();
                 if (homePage != null && (action == android.view.MotionEvent.ACTION_DOWN
                         || action == android.view.MotionEvent.ACTION_UP)) {
                     homePage.restartRotation();
@@ -499,12 +527,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         if (currentSite == null && tab != Tab.SITES && tab != Tab.SEARCH) return;
         switch (tab) {
             case SITES:
-                if (stations == null) show(unconfiguredScreen(), false);
-                else {
-                    while (!history.isEmpty() && history.peek() != stations) history.pop();
-                    if (!history.isEmpty()) history.pop();
-                    show(stations, false);
-                }
+                show(stations == null ? unconfiguredScreen() : stations, true);
                 break;
             case HOME:
                 show(homeScreen(currentSite), true);
@@ -537,7 +560,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
             List<BoxSource.Repository> repos = source.repositories();
             return () -> {
                 if (topLevel) {
-                    history.clear();
+                    clearHistory();
                     configUrl = url;
                 }
                 homes.clear();pages.clear();cancelRecommendations();
@@ -554,6 +577,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                     if (choices.isEmpty()) message("配置里没有可用站点");
                 });
                 next.stationChoices = choices;
+                next.stationSites = sites;
                 show(next, !topLevel);
             };
         });
@@ -561,20 +585,23 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
 
     private void openSite(BoxSource.Site site) {
         if (pending != null) return;
+        resetExitPrompt();
         cancelCategoryPrefetch();
         cancelRecommendations();
         if (site.ext.isEmpty() && site.name.contains("请勿") && site.name.contains("广告")) {
             SiteHome notice = new SiteHome(site, null, null, null, site.name);
-            currentSite = notice;
-            show(new Screen(Tab.HOME, site.name, true, () -> {
+            Screen home = new Screen(Tab.HOME, site.name, true, () -> {
+                currentSite = notice;
                 categoryHeader(notice, "");
                 message(site.name);
-            }), true);
+            });
+            home.homeSite = site;
+            show(home, false);
             return;
         }
         SiteHome cached = homes.get(siteKey(site));
         if (cached != null && android.os.SystemClock.elapsedRealtime() - cached.created < 120000) {
-            currentSite=cached;show(homeScreen(cached),true);if(!hasVideos(cached.videos)&&cached.notice.isEmpty())startRecommendations(cached);
+            currentSite=cached;show(homeScreen(cached),false);if(!hasVideos(cached.videos)&&cached.notice.isEmpty())startRecommendations(cached);
             return;
         }
         BoxSource session = source.homeSession();
@@ -647,7 +674,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         if (model.notice.isEmpty() || model.categories != null || hasVideos(model.videos)) {
             homes.put(siteKey(model.site), model);
         }
-        show(homeScreen(model), true);
+        show(homeScreen(model), false);
         if (!hasVideos(model.videos) && model.notice.isEmpty()) startRecommendations(model);
     }
     private static String siteKey(BoxSource.Site site) { return site.origin + "\n" + site.key + "\n" + site.api; }
@@ -703,9 +730,8 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         return category?session.category(id,1,filters):session.recommendations();
     }
     private Screen homeScreen(SiteHome model) {
-        return new Screen(Tab.HOME, model.site.name, true, () -> {
+        Screen home = new Screen(Tab.HOME, model.site.name, true, () -> {
             currentSite = model;
-            homeSite.setText(shortSiteName(model.site.name));
             categoryHeader(model, "");
             message(model.notice);
             if (!homeVideos(model)) {
@@ -723,6 +749,19 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                 }
             }
         });
+        home.homeSite = model.site;
+        return home;
+    }
+
+    private void openRecommendations(BoxSource.Site site) {
+        if (pending != null) return;
+        for (Screen previous : history) {
+            if (previous.homeSite == site) {
+                show(previous, false);
+                return;
+            }
+        }
+        openSite(site);
     }
 
     private boolean homeVideos(SiteHome model) {
@@ -887,19 +926,22 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     private Button categoryHeader(SiteHome model, String selected) {
         heading.setVisibility(View.GONE);
         categoryTabs.setVisibility(View.VISIBLE);
-        boolean home = screen.tab == Tab.HOME && screen.landing;
+        boolean home = screen.isHome();
         BoxSource.Site site = model.site;
+        String stationName = shortSiteName(site.name);
+        homeSite.setText(stationName.isEmpty() ? "站点" : stationName);
+        homeSite.setVisibility(View.VISIBLE);
         if (headerSite != site || headerCategories != model.categories || headerHome != home) {
             categoryButtons.removeAllViews();
             headerSite = site;
             headerCategories = model.categories;
             headerHome = home;
-            addHeaderCategory("", "推荐", home, () -> { if (!home && pending == null) openSite(site); });
+            addHeaderCategory("", "推荐", home, () -> openRecommendations(site));
             for (int i = 0; model.categories != null && i < Math.min(20, model.categories.length()); i++) {
                 JSONObject item = model.categories.optJSONObject(i);
                 if (item == null || item.optString("type_id").isEmpty()) continue;
                 String id = item.optString("type_id"), name = item.optString("type_name", id);
-                addHeaderCategory(id, name, home, () -> listing(site, name, id, "", 1, true));
+                addHeaderCategory(id, name, home, () -> listing(site, name, id, "", 1, true, true));
             }
             for (int i = 20; model.categories != null && i < Math.min(120, model.categories.length()); i++) {
                 JSONObject item = model.categories.optJSONObject(i);
@@ -930,7 +972,9 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     private void addHeaderCategory(String id, String name, boolean home, Runnable activate) {
         Button category = ui.categoryButton(name, home);
         category.setTag(id);
-        category.setOnClickListener(view -> activate.run());
+        category.setOnClickListener(view -> {
+            if (!view.isSelected()) activate.run();
+        });
         if (home) linkHomeHeader(category);
         categoryButtons.addView(category, new LinearLayout.LayoutParams(-2, ui.px(HEADER_ITEM_HEIGHT)));
     }
@@ -1089,7 +1133,8 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     private void chooseSearchSite(String query) {
         if (pending != null) return;
         List<BoxSource.Site> sites = new ArrayList<>();
-        for (BoxSource.Site site : source.sites()) {
+        List<BoxSource.Site> available = stations == null ? null : stations.stationSites;
+        for (BoxSource.Site site : available == null ? source.sites() : available) {
             if (site.searchable) sites.add(site);
         }
         startSearch(query, sites);
@@ -1177,7 +1222,11 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
 
     private void renderSearch(SearchRun run) {
         run.stop = action(actions, "停止", () -> { cancelSearch(run); searchStatus(run); });
-        run.retry = action(actions, "重试失败站点", () -> { if (!run.failures.isEmpty()) startSearch(run.query, new ArrayList<>(run.failures)); });
+        run.retry = action(actions, "重试失败站点", () -> {
+            if (run.failures.isEmpty()) return;
+            cancelSearch(run);
+            startSearch(run.query, new ArrayList<>(run.failures));
+        });
         GridView cards = ui.grid(VIDEO_COLUMNS);cards.setSelector(ui.fill(0,0));
         run.adapter = new BaseAdapter() {
             public int getCount() { return run.hits.size(); }
@@ -1198,9 +1247,15 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         cards.setAdapter(run.adapter);
         if (KITKAT) loadVisibleCovers(cards, false);
         cards.setOnItemClickListener((parent, view, index, id) -> {
-            screen.selection = index;
-            SearchHit hit = run.hits.get(index); detail(hit.site, hit.item);
+            int position = run.positionOf(id);
+            if (position < 0) return;
+            screen.selection = position;
+            screen.selectedSearchHit = id;
+            SearchHit hit = run.hits.get(position);
+            detail(hit.site, hit.item);
         });
+        int selected = run.positionOf(screen.selectedSearchHit);
+        if (selected >= 0) screen.selection = selected;
         addGrid(body, cards);
         searchStatus(run);
     }
@@ -1242,7 +1297,13 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     }
 
     private void listing(BoxSource.Site site, String label, String type, String search, int page, boolean push) {
+        listing(site, label, type, search, page, push, false);
+    }
+
+    private void listing(BoxSource.Site site, String label, String type, String search, int page,
+            boolean push, boolean headerCategory) {
         cancelRecommendations();
+        boolean pushPrevious = push && !(headerCategory && screen.headerCategory);
         SiteHome cached=currentSite!=null&&currentSite.site==site?currentSite:homes.get(siteKey(site));
         SiteHome model=cached==null?new SiteHome(site,null,null,null,""):cached;
         JSONObject values;
@@ -1250,11 +1311,11 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         catch(Exception invalid){message("筛选条件无效");return;}
         String cacheKey=categoryCacheKey(site,type,page,values);
         JSONObject ready=search.isEmpty()?pages.get(cacheKey):null;
-        if(ready!=null){showListing(model,label,type,search,values,page,ready,push);return;}
+        if(ready!=null){showListing(model,label,type,search,values,page,ready,pushPrevious,headerCategory);return;}
         load("正在加载列表…", () -> {
             source.select(site);
             JSONObject result=search.isEmpty()?source.category(type,page,values):source.search(search,page);
-            return () -> {if(search.isEmpty())pages.put(cacheKey,result);showListing(model,label,type,search,values,page,result,push);};
+            return () -> {if(search.isEmpty())pages.put(cacheKey,result);showListing(model,label,type,search,values,page,result,pushPrevious,headerCategory);};
         });
     }
 
@@ -1332,7 +1393,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         categorySession = null;
     }
     private void showListing(SiteHome model, String label, String type, String search,
-            JSONObject filters, int page, JSONObject result, boolean push) {
+            JSONObject filters, int page, JSONObject result, boolean push, boolean headerCategory) {
         BoxSource.Site site = model.site;
         boolean category = search.isEmpty();
         List<JSONObject> rows = videoItems(result.optJSONArray("list"));
@@ -1341,7 +1402,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         int[] nextPage = {page + 1};
         int[] lastPage = {result.optInt("pagecount", page + 1)};
         currentSite = model;
-        show(new Screen(category ? Tab.CATEGORIES : Tab.SEARCH, label, false, () -> {
+        Screen next = new Screen(category ? Tab.CATEGORIES : Tab.SEARCH, label, false, () -> {
             if (category) {
                 Button active = categoryHeader(model, type);
                 View filter = filterBar(site, label, type, model.filters);
@@ -1405,7 +1466,9 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                     return false;
                 }
             });
-        }), push);
+        });
+        next.headerCategory = headerCategory;
+        show(next, push);
     }
 
     private static String videoKey(JSONObject item) {
@@ -1564,6 +1627,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         LinearLayout row = ui.horizontal();
         scroll.addView(row);
         JSONObject selected = selectedFilters.get(site.key + "\n" + category);
+        Screen listingScreen = screen;
         for (int i = 0; i < Math.min(20, fields.length()); i++) {
             JSONObject field = fields.optJSONObject(i);
             if (field == null || field.optString("key").isEmpty()) continue;
@@ -1583,8 +1647,8 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                     choices.add(new Choice(value.optString("n", value.optString("v")), () -> {
                         try {
                             selected.put(key, value.optString("v"));
-                            if (!history.isEmpty()) history.pop();
-                            listing(site, label, category, "", 1, false);
+                            if (history.peek() == listingScreen) show(history.pop(), false);
+                            listing(site, label, category, "", 1, false, listingScreen.headerCategory);
                         } catch (org.json.JSONException error) { message("筛选条件无效"); }
                     }));
                 }
@@ -1799,20 +1863,18 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         String[] flags = video.optString("vod_play_from").split("\\$\\$\\$", -1);
         String[] routes = video.optString("vod_play_url").split("\\$\\$\\$", -1);
         List<PlayLine> lines = new ArrayList<>();
-        String videoTitle = videoName(video);
         boolean music = music(site, video);
         int episodeCount = 0;
         for (int i = 0; i < Math.min(24, routes.length) && episodeCount < 500; i++) {
             String flag = i < flags.length ? flags[i] : "";
-            PlayLine line = new PlayLine(flag.isEmpty() ? "线路 " + (i + 1) : flag, vodId);
+            PlayLine line = new PlayLine(flag.isEmpty() ? "线路 " + (i + 1) : flag, vodId, music);
             for (String entry : routes[i].split("#")) {
                 if (entry.isEmpty()) continue;
                 int delimiter = entry.indexOf('$');
                 String name = delimiter < 0 ? "播放" : entry.substring(0, delimiter);
                 String id = delimiter < 0 ? entry : entry.substring(delimiter + 1);
                 if (id.trim().isEmpty()) continue;
-                String title = music ? BlUi.plain(name) : videoTitle + " · " + name;
-                line.episodes.add(new Episode(site, name, flag, id, title));
+                line.episodes.add(new Episode(site, name, flag, id));
                 if (++episodeCount >= 500) break;
             }
             if (!line.episodes.isEmpty()) lines.add(line);
@@ -1956,7 +2018,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                     }
                 }
                 Episode choice = getItem(position);
-                ((TextView) item.getChildAt(0)).setText(String.format(java.util.Locale.US, "%02d", position + 1));
+                ((TextView) item.getChildAt(0)).setText(BoxEpisodeLabel.ordinal(position));
                 LinearLayout labels=(LinearLayout)item.getChildAt(1);BoxEpisodeLabel label=BoxEpisodeLabel.of(choice.title);
                 ((TextView)labels.getChildAt(0)).setText(files?label.title:prefix.isEmpty() ? choice.title : choice.title.substring(prefix.length()));
                 TextView facts=(TextView)labels.getChildAt(1);facts.setText(label.facts);facts.setVisibility(files&&!label.facts.isEmpty()?View.VISIBLE:View.GONE);
@@ -1981,11 +2043,24 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     }
 
     private void startPlayback(RoutePlayback attempt, boolean fromPlayer, boolean offerRoutesOnFailure) {
-        Episode episode = attempt.lines.get(attempt.selected).episodes.get(attempt.episode);
+        startPlayback(attempt, fromPlayer, offerRoutesOnFailure, false);
+    }
+
+    private void startPlayback(RoutePlayback attempt, boolean fromPlayer, boolean offerRoutesOnFailure, boolean autoAdvance) {
+        PlayLine line = attempt.lines.get(attempt.selected);
+        Episode episode = line.episodes.get(attempt.episode);
+        String playerTitle;
+        if (line.music) {
+            playerTitle = BlUi.plain(episode.title);
+        } else {
+            int fallback = line.episodes.size() > 1 ? attempt.episode + 1 : 0;
+            String number = BoxEpisodeLabel.episodeNumber(episode.title, fallback);
+            playerTitle = attempt.title + " · " + (number.isEmpty() ? episode.title : number);
+        }
         boolean reportFailure = offerRoutesOnFailure || ICE_CREAM_SANDWICH;
         cloudLoginAction = null;
         authorizationFeedbackUntil = 0;
-        load("正在解析播放地址…", () -> {
+        load(autoAdvance ? null : "正在解析播放地址…", () -> {
             source.select(episode.site);
             JSONObject result = source.play(episode.flag, episode.id);
             JSONObject headers = result.optJSONObject("header");
@@ -2016,10 +2091,10 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                 if (dash) {
                     try {
                         dashPlayer = new BoxDashPlayer(ui, (ChannelPlugin.PlayerUiHost) host, http,
-                                source, url, mediaHeaders, episode.playerTitle, () -> {
+                                source, url, mediaHeaders, playerTitle, !autoAdvance, () -> {
                                     if (!showEpisodes()) closeDashPlayer();
                                 }, attempt.lines.size() > 1 ? this::showPlaybackRoutes : null, this,
-                                () -> recordPlayback(attempt), reason -> {
+                                () -> recordPlayback(attempt), () -> playNextEpisode(attempt), reason -> {
                                     closeDashPlayer();
                                     showRouteFailure(attempt, reason);
                                 });
@@ -2031,8 +2106,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                         showRouteFailure(attempt, "DASH 播放初始化失败");
                     }
                 } else {
-                    try { host.playVod(url, mediaHeaders, episode.playerTitle); }
-                    catch (LinkageError olderHost) { host.playVod(url, mediaHeaders); }
+                    playHostVod(url, mediaHeaders, playerTitle, autoAdvance);
                 }
             };
         }, reportFailure ? reason -> showRouteFailure(attempt, reason) : null);
@@ -2043,9 +2117,38 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         catch (LinkageError olderHost) { return false; }
     }
 
+    private void playHostVod(String url, JSONObject headers, String title, boolean autoAdvance) {
+        if (autoAdvance) {
+            try {
+                host.playVod(url, headers, title, false);
+                return;
+            } catch (LinkageError olderHost) { }
+        }
+        try { host.playVod(url, headers, title); }
+        catch (LinkageError olderHost) { host.playVod(url, headers); }
+    }
+
     private boolean stopHostVod() {
         try { return host.stopVod(); }
         catch (LinkageError olderHost) { return false; }
+    }
+
+    @Override public void onVodPlaybackCompleted() {
+        playNextEpisode(playback);
+    }
+
+    @Override public boolean continueVodPlayback() {
+        return playNextEpisode(playback);
+    }
+
+    private boolean playNextEpisode(RoutePlayback current) {
+        if (disposed || current == null || current != playback || current.owner != screen
+                || pending != null || episodeDialog != null || homeMenu != null) return false;
+        PlayLine line = current.lines.get(current.selected);
+        int next = current.episode + 1;
+        if (line.music || next >= line.episodes.size()) return false;
+        startPlayback(new RoutePlayback(current.owner, current.title, current.lines, current.selected, next), true, true, true);
+        return true;
     }
 
     @Override public boolean onVodPlaybackFailed(String reason) {
@@ -2088,12 +2191,14 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     }
 
     @Override public void showPlaybackRoutes() {
+        if (pendingAutoAdvance) cancelPending();
         if (hasPlaybackRoutes() && pending == null) openPlaybackRoutes(playback, null);
     }
 
     @Override public boolean showEpisodes() {
         if (disposed || !(context instanceof Activity) || playback == null) return false;
         if (episodeDialog != null) return true;
+        if (pendingAutoAdvance) cancelPending();
         RoutePlayback current = playback;
         PlayLine line = current.lines.get(current.selected);
         int playing = current.episode;
@@ -2138,6 +2243,8 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                     row.setGravity(Gravity.CENTER_VERTICAL);
                     row.setPadding(ui.px(14), 0, ui.px(14), 0);
                     row.setLayoutParams(new android.widget.AbsListView.LayoutParams(-1, rowHeight));
+                    TextView number = ui.text("", 16, BoxUi.SUB);
+                    row.addView(number, new LinearLayout.LayoutParams(ui.px(38), -1));
                     TextView title = ui.text("", 20, BlUi.TEXT);
                     title.setSingleLine(true);
                     title.setEllipsize(TextUtils.TruncateAt.END);
@@ -2146,8 +2253,9 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                     marker.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
                     row.addView(marker, new LinearLayout.LayoutParams(ui.px(54), -1));
                 }
-                ((TextView) row.getChildAt(0)).setText(getItem(position).title);
-                row.getChildAt(1).setVisibility(position == playing ? View.VISIBLE : View.INVISIBLE);
+                ((TextView) row.getChildAt(0)).setText(BoxEpisodeLabel.ordinal(position));
+                ((TextView) row.getChildAt(1)).setText(getItem(position).title);
+                row.getChildAt(2).setVisibility(position == playing ? View.VISIBLE : View.INVISIBLE);
                 return row;
             }
         });
@@ -2259,6 +2367,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     }
 
     private void openHomeStations() {
+        resetExitPrompt();
         if (stations == null || stations.stationChoices.isEmpty()) {
             switchTab(Tab.SITES);
             return;
@@ -2450,6 +2559,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         RoutePlayback active = playback;
         boolean fromPlayer = active != null && active.lines == attempt.lines
                 && (dashPlayer != null || !container.isShown());
+        boolean choosingWhilePlaying = fromPlayer && reason == null;
         if (!fromPlayer && !root.isShown()) return;
         if (homeMenu != null) homeMenu.dismiss();
 
@@ -2505,7 +2615,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                 TextView label = (TextView) row.getChildAt(0);
                 label.setText(getItem(index).name);
                 TextView marker = (TextView) row.getChildAt(1);
-                boolean playing = fromPlayer && index == active.selected;
+                boolean playing = choosingWhilePlaying && index == active.selected;
                 marker.setText(playing ? "正在播放" : attempt.failed.contains(index) ? "播放失败" : "");
                 marker.setTextColor(playing ? 0xffbad8b2 : 0xffddaa81);
                 return row;
@@ -2513,12 +2623,11 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         });
         routes.setOnItemClickListener((parent, row, index, id) -> {
             if (screen != attempt.owner || pending != null) return;
-            if (fromPlayer && index == active.selected) {
+            if (choosingWhilePlaying && index == active.selected) {
                 menu.dismiss();
                 return;
             }
-            RoutePlayback current = fromPlayer ? active : attempt;
-            int episode = current.matchingEpisode(index);
+            int episode = attempt.matchingEpisode(index);
             if (episode < 0) {
                 toast("该线路没有当前剧集");
                 return;
@@ -2563,7 +2672,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
             if (reason != null) {
                 for (int i = 0; i < attempt.lines.size(); i++) {
                     next = (next + 1) % attempt.lines.size();
-                    if (!attempt.failed.contains(next) && (!fromPlayer || next != active.selected)) break;
+                    if (!attempt.failed.contains(next)) break;
                 }
             }
             routes.requestFocusFromTouch();
@@ -2593,6 +2702,9 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     }
 
     private void show(Screen next, boolean push) {
+        boolean home = next.isHome();
+        boolean keepCurrent = push && !home && screen != null && screen != next;
+        if (screen == null || !screen.isHome() || !home) resetExitPrompt();
         cancelCategoryPrefetch();
         if (grid != null) {
             for (int i = 0; i < grid.getChildCount(); i++) {
@@ -2604,24 +2716,32 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         art.cancelFrost();
         backdropKey = "";
         backdropGeneration++;
-        if (next.tab != Tab.HOME || !next.landing) closeStationPicker();
+        if (!home) closeStationPicker();
         playback = null;
         cancelHomePreview();
-        if(screen!=null&&screen!=next)cancelRecommendations();
-        if (screen != null && screen != next) cancelSearch(screen.search);
-        if (push && screen != null) {
+        if (screen != null && screen != next) {
+            cancelRecommendations();
+            if (!keepCurrent) cancelSearch(screen.search);
+        }
+        if (home) {
+            clearHistory();
+            if (next.homeStations == null) next.homeStations = stations;
+            else stations = next.homeStations;
+        } else if (keepCurrent) {
             saveSelection();
             history.push(screen);
-            if (history.size() > MAX_HISTORY) history.removeLast();
+            if (history.size() > MAX_HISTORY) {
+                Screen root = history.removeLast();
+                cancelSearch(history.removeLast().search);
+                history.addLast(root);
+            }
         }
         screen = next;
-        boolean home = next.tab == Tab.HOME && next.landing;
-        homeSite.setVisibility(home ? View.VISIBLE : View.GONE);
+        homeSite.setVisibility(View.GONE);
         homeSearch.setVisibility(home || next.tab == Tab.SITES ? View.VISIBLE : View.GONE);
         homeFavorites.setVisibility(home ? View.VISIBLE : View.GONE);
         homeHistory.setVisibility(home ? View.VISIBLE : View.GONE);
         root.setPadding(ui.px(34), ui.px(15), ui.px(34), ui.px(24));
-        homeSite.setText(currentSite == null ? "站点" : shortSiteName(currentSite.site.name));
         ambientBackdrop();
         if (next.tab == Tab.SITES) stations = next;
         ((View) heading.getParent()).setVisibility(View.VISIBLE);
@@ -2645,6 +2765,11 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         if (stationPicker != null && homePage != null) homePage.setRotationPaused(true);
         focusContent();
         root.post(()->{if(!disposed&&screen==next&&root.isShown()&&dashPlayer==null)focusContent();});
+    }
+
+    private void clearHistory() {
+        for (Screen previous : history) cancelSearch(previous.search);
+        history.clear();
     }
 
     private void ambientBackdrop() {
@@ -2767,7 +2892,8 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                 });
             }
         });
-        showLoading(title);
+        pendingAutoAdvance = title == null;
+        if (!pendingAutoAdvance) showLoading(title);
     }
 
     private static String unsupportedAndroid(Throwable error) {
@@ -2806,6 +2932,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     }
 
     private void showLoading(String title) {
+        resetExitPrompt();
         if (context instanceof Activity && !((Activity) context).isFinishing()) {
             Dialog dialog = new Dialog(context) {
                 @Override public void onBackPressed() {
@@ -2872,6 +2999,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
 
     private void finishLoading() {
         pending = null;
+        pendingAutoAdvance = false;
         scheduleCategoryPrefetch();
         Dialog dialog = loadingDialog;
         loadingDialog = null;
@@ -2954,15 +3082,55 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     }
 
     @Override public boolean onBack() {
-        if (closeStationPicker()) return true;
+        if (disposed || screen == null) return false;
         if (pending != null) {
+            resetExitPrompt();
             cancelPending();
             return true;
         }
-        if (dashPlayer != null) { if (!dashPlayer.hideControls()) closeDashPlayer(); return true; }
-        if (history.isEmpty()) return false;
-        show(history.pop(), false);
+        Dialog dialog = episodeDialog != null && episodeDialog.isShowing() ? episodeDialog : homeMenu;
+        if (dialog != null && dialog.isShowing()) {
+            resetExitPrompt();
+            dialog.dismiss();
+            return true;
+        }
+        if (closeStationPicker()) {
+            resetExitPrompt();
+            return true;
+        }
+        if (dashPlayer != null) {
+            resetExitPrompt();
+            if (!dashPlayer.hideControls()) closeDashPlayer();
+            return true;
+        }
+        if (!history.isEmpty()) {
+            show(history.pop(), false);
+            return true;
+        }
+        return confirmExitFromRoot();
+    }
+
+    private boolean confirmExitFromRoot() {
+        if (!(context instanceof Activity)) return false;
+        long now = SystemClock.elapsedRealtime();
+        boolean confirmed = exitBackPressedAt != 0L && now - exitBackPressedAt <= EXIT_BACK_WINDOW_MS;
+        resetExitPrompt();
+        if (confirmed) {
+            ((Activity) context).finish();
+        } else {
+            exitBackPressedAt = now;
+            exitPrompt = Toast.makeText(context, "再按一次返回键退出应用", Toast.LENGTH_SHORT);
+            exitPrompt.show();
+        }
         return true;
+    }
+
+    private void resetExitPrompt() {
+        exitBackPressedAt = 0L;
+        if (exitPrompt != null) {
+            exitPrompt.cancel();
+            exitPrompt = null;
+        }
     }
 
     private void cancelPending() {
@@ -2980,6 +3148,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
 
     @Override public void setActive(boolean active) {
         if (!active) {
+            resetExitPrompt();
             cancelHomePreview();
             cancelCategoryPrefetch();
         }
@@ -3012,12 +3181,14 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     @Override public void dispose() {
         if (disposed) return;
         disposed = true;
+        resetExitPrompt();
         cancelCategoryPrefetch();
         categoryWorker.shutdownNow();
         closeStationPicker();
         if (homeMenu != null) homeMenu.dismiss();
         if (episodeDialog != null) episodeDialog.dismiss();
         if (screen != null) cancelSearch(screen.search);
+        clearHistory();
         searches.shutdownNow();
         if (authorizationPreferences != null && authorizationListener != null)
             authorizationPreferences.unregisterOnSharedPreferenceChangeListener(authorizationListener);

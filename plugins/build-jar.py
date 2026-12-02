@@ -134,6 +134,10 @@ def python_assets(output, sdk):
         run(sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--ignore-installed",
             "--only-binary=:all:", "--platform", "any", "--no-compile", "--target", packages,
             "-r", PLUGINS / "python/requirements.txt")
+        if (native / "python3.11/lxml/etree.so").is_file():
+            run(sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--ignore-installed",
+                "--only-binary=:all:", "--no-deps", "--no-compile", "--target", packages,
+                "cssselect==1.6.0", "pyquery==2.1.0")
         for file in sorted(packages.rglob("*")):
             if file.is_file() and "bin" not in file.relative_to(packages).parts:
                 yield "runtime/" + file.relative_to(packages).as_posix(), file

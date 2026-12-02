@@ -11,6 +11,13 @@ public final class BrowseDataTest {
         check(file.title.equals("(2026)海边来信.1080p.中文字幕")&&file.facts.equals("2.48GB · MKV"),"file metadata separated");
         check(BoxEpisodeLabel.file("演唱会.FLAC")&&!BoxEpisodeLabel.file("第 01 集"),"files and episodes distinguished");
         check(BoxEpisodeLabel.of("第 01 集").title.equals("第 01 集"),"ordinary labels retained");
+        check(BoxEpisodeLabel.episodeNumber("[9.23MB] 剧名 1080p 第003集.mp4", 8).equals("第 3 集"),
+                "explicit filename episode number wins over list order");
+        check(BoxEpisodeLabel.episodeNumber("012", 1).equals("第 12 集"), "numeric episode names retained");
+        check(BoxEpisodeLabel.episodeNumber(file.title, 2).equals("第 2 集"), "fallback uses the current position");
+        check(BoxEpisodeLabel.episodeNumber(file.title, 0).isEmpty(), "single movie has no artificial episode number");
+        check(BoxEpisodeLabel.ordinal(2).equals("03") && BoxEpisodeLabel.ordinal(99).equals("100"),
+                "episode rows have a consistent ordinal");
         BoxDataCache cache=new BoxDataCache();JSONObject data=new JSONObject().put("list",new JSONArray().put(new JSONObject().put("vod_id","one")));
         cache.put("one",data);data.getJSONArray("list").getJSONObject(0).put("vod_id","changed");
         check(cache.get("one").getJSONArray("list").getJSONObject(0).getString("vod_id").equals("one"),"cache owns a copy");

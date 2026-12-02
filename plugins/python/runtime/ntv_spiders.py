@@ -6,10 +6,27 @@ import sys
 import threading
 import time
 import types
+from functools import wraps
 from pathlib import Path
+from requests.adapters import HTTPAdapter
+from requests.exceptions import Timeout as RequestTimeout
 
 os.environ.setdefault("SSL_CERT_FILE", str(Path(__file__).with_name("cacert.pem")))
-socket.setdefaulttimeout(12)
+_network_timeout = 12
+socket.setdefaulttimeout(_network_timeout)
+
+# Requests passes an explicit None to urllib3 when the crawler omits timeout.
+# A blocked socket cannot reach the Python watchdog until it returns.
+_send = HTTPAdapter.send
+
+
+@wraps(_send)
+def _send_with_timeout(adapter, request, stream=False, timeout=None, verify=True, cert=None, proxies=None):
+    return _send(adapter, request, stream=stream, timeout=_network_timeout if timeout is None else timeout,
+                 verify=verify, cert=cert, proxies=proxies)
+
+
+HTTPAdapter.send = _send_with_timeout
 
 _sessions = {}
 _lock = threading.RLock()
@@ -95,6 +112,8 @@ def dispatch(data):
             name = error.name or ""
             detail = "（" + name + "）" if name and all(part.isidentifier() for part in name.split(".")) else ""
             return json.dumps({"error": "Python 爬虫缺少依赖" + detail}, ensure_ascii=False).encode()
+        except (TimeoutError, RequestTimeout):
+            return json.dumps({"error": "Python 爬虫运行超时"}, ensure_ascii=False).encode()
         except Exception as error:
             return json.dumps({"error": "Python: " + type(error).__name__}, ensure_ascii=False).encode()
         finally:

@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "release": "v1.0.5",
+  "release": "v1.0.6",
   "plugins": [
     {
       "id": "file-browser",
@@ -9,10 +9,10 @@
       "artifacts": [
         {
           "file": "file-browser.jar",
-          "url": "https://github.com/buhanzhe/ntv-plugin/releases/download/v1.0.5/file-browser.jar",
-          "sha256": "f220faea6c078edada7d33996ec87e45bb54d9ff5db447e9f7259fbbcec73ae2",
-          "bytes": 371277,
-          "version": "3",
+          "url": "https://github.com/buhanzhe/ntv-plugin/releases/download/v1.0.6/file-browser.jar",
+          "sha256": "ee2c52b1c8704f112df9601565f74985652ce2e104960f2ddeb18959115caecd",
+          "bytes": 379864,
+          "version": "6",
           "minSdk": 14,
           "abis": []
         }
@@ -25,9 +25,9 @@
       "artifacts": [
         {
           "file": "tvbox.jar",
-          "url": "https://github.com/buhanzhe/ntv-plugin/releases/download/v1.0.5/tvbox.jar",
-          "sha256": "8769e12d924364a044a46ea20f586fb018dff5155c0bc5801c21f850e32d8b5d",
-          "bytes": 3777131,
+          "url": "https://github.com/buhanzhe/ntv-plugin/releases/download/v1.0.6/tvbox.jar",
+          "sha256": "81bc0d5ad7ab2553c06816f3544134f42300a74db44efdf567bc6272399f7134",
+          "bytes": 3779510,
           "version": "7",
           "minSdk": 14,
           "abis": []
@@ -41,9 +41,9 @@
       "artifacts": [
         {
           "file": "python-arm32.jar",
-          "url": "https://github.com/buhanzhe/ntv-plugin/releases/download/v1.0.5/python-arm32.jar",
-          "sha256": "89e26a20fddc6315ac91f3a9cb346230ef23cd84380ac4ee51dffe8df7673cb9",
-          "bytes": 11388802,
+          "url": "https://github.com/buhanzhe/ntv-plugin/releases/download/v1.0.6/python-arm32.jar",
+          "sha256": "ebfdfc323060a5c096e17aeef728a76d43018eafa7d2ebe3c794c9a4ac08a180",
+          "bytes": 13821252,
           "version": "2",
           "minSdk": 14,
           "abis": [
@@ -53,9 +53,9 @@
         },
         {
           "file": "python-arm64.jar",
-          "url": "https://github.com/buhanzhe/ntv-plugin/releases/download/v1.0.5/python-arm64.jar",
-          "sha256": "6c4b9e48f750a5542849112fb28d74c59123cb592d3a46e66c48a5cd13b78a76",
-          "bytes": 12393856,
+          "url": "https://github.com/buhanzhe/ntv-plugin/releases/download/v1.0.6/python-arm64.jar",
+          "sha256": "3c727bf9185505f2746ef669f29ff5a79b7fb39df4c5423d2c644661331971c0",
+          "bytes": 12394471,
           "version": "2",
           "minSdk": 24,
           "abis": [
@@ -72,7 +72,7 @@
       "artifacts": [
         {
           "file": "bl.jar",
-          "url": "https://github.com/buhanzhe/ntv-plugin/releases/download/v1.0.5/bl.jar",
+          "url": "https://github.com/buhanzhe/ntv-plugin/releases/download/v1.0.6/bl.jar",
           "sha256": "f8b4005fe683fddaf739bfb5625fdb3be724f8afc1012017d7a2f4c7784a1604",
           "bytes": 702232,
           "version": "18",

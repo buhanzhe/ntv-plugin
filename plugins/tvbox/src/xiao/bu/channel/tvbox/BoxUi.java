@@ -9,6 +9,7 @@ import android.graphics.PixelFormat;
 import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.Shader;
+import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
@@ -24,6 +25,7 @@ import xiao.bu.channel.bl.BlUi;
 final class BoxUi extends BlUi {
     static final int TEXT = 0xfff4f8ff, SUB = 0xffb8cbe1, ACCENT = 0xffe7f6ff;
     static final int HOME_GOLD = 0xffffdfa7;
+    private static final Typeface TITLE_FACE = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD);
     private BoxGlass material;
     void material(BoxGlass value){material=value;}
     android.content.res.ColorStateList controlText(){
@@ -32,15 +34,16 @@ final class BoxUi extends BlUi {
     BoxUi(Context context) { super(context); }
     TextView displayTitle(String value) {
         TextView title = text(value, 80, TEXT);
-        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        title.setTypeface(TITLE_FACE);
         title.setLineSpacing(px(6), 1f);
         return title;
     }
 
     @Override public TextView text(String value, int size, int color) {
-        TextView t=super.text(value, size, color == BlUi.SUB ? SUB : color == BlUi.TEXT ? TEXT : color);
-        t.setTypeface(android.graphics.Typeface.DEFAULT);
-        t.getPaint().setSubpixelText(true);return t;
+        TextView text = super.text(value, size, color == BlUi.SUB ? SUB : color == BlUi.TEXT ? TEXT : color);
+        text.setTypeface(Typeface.SANS_SERIF);
+        text.getPaint().setSubpixelText(true);
+        return text;
     }
 
     GradientDrawable glass(int color, int radius) {
@@ -83,6 +86,7 @@ final class BoxUi extends BlUi {
 
     Button categoryButton(String value, boolean home) {
         Button b = new Button(context);
+        b.setTypeface(Typeface.SANS_SERIF);
         b.setText(value); b.setAllCaps(false);
         b.setTextColor(new android.content.res.ColorStateList(
                 new int[][]{{android.R.attr.state_selected}, {}}, new int[]{HOME_GOLD, TEXT}));
@@ -125,6 +129,7 @@ final class BoxUi extends BlUi {
 
     Button homeButton(String label, boolean capsule) {
         Button b = super.button(label);
+        b.setTypeface(Typeface.SANS_SERIF);
         b.setAllCaps(false);
         b.setTextColor(TEXT);
         b.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, px(24));
@@ -154,12 +159,17 @@ final class BoxUi extends BlUi {
 
     @Override public Button button(String value) {
         Button b = super.button(value); b.setTextColor(controlText());
+        b.setTypeface(Typeface.SANS_SERIF);
         b.setBackgroundDrawable(material==null?focus(1):material.control(b,px(22),1));
         b.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,px(22)); return b;
     }
 
     @Override public EditText editor(String hint, String value) {
-        EditText e = super.editor(hint, value); e.setTextColor(TEXT); e.setHintTextColor(SUB); return e;
+        EditText input = super.editor(hint, value);
+        input.setTypeface(Typeface.SANS_SERIF);
+        input.setTextColor(TEXT);
+        input.setHintTextColor(SUB);
+        return input;
     }
 
     int gridColumns(int columns, int width) {
