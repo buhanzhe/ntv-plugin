@@ -3,6 +3,7 @@ package xiao.bu.channel.tvbox;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.ColorDrawable;
@@ -59,7 +60,6 @@ import xiao.bu.tv.jar.ChannelPlugin;
 public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePage {
     private static final int VIDEO_COLUMNS = 4;
     private static final int MAX_HISTORY = 16;
-    private static final long EXIT_BACK_WINDOW_MS = 2000L;
     private static final int SEARCH_RESULTS_PER_SITE = 12;
     private static final int MAX_SEARCH_RESULTS = 160;
     private static final int HEADER_ITEM_HEIGHT = 48;
@@ -84,6 +84,8 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         SearchRun search;
         List<Choice> stationChoices = Collections.emptyList();
         List<BoxSource.Site> stationSites;
+        String stationUrl;
+        Screen stationParent;
         Screen homeStations;
         BoxSource.Site homeSite;
 
@@ -106,6 +108,18 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         Choice(String title, Runnable action) {
             this.title = title;
             this.action = action;
+        }
+    }
+
+    private static final class StationPage {
+        final String url;
+        final List<BoxSource.Site> sites;
+        final List<BoxSource.Repository> repositories;
+
+        StationPage(String url, List<BoxSource.Site> sites, List<BoxSource.Repository> repositories) {
+            this.url = url;
+            this.sites = sites;
+            this.repositories = repositories;
         }
     }
 
@@ -316,13 +330,12 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     private Screen screen, stations;
     private SiteHome currentSite;
     private String configUrl;
+    private SharedPreferences lastSites;
     private Future<?> pending;
     private boolean pendingAutoAdvance;
     private BoxSource pendingHome;
     private Dialog loadingDialog;
     private String statusBeforeInlineLoading;
-    private long exitBackPressedAt;
-    private Toast exitPrompt;
     private volatile boolean disposed;
     private int generation;
     private android.content.SharedPreferences authorizationPreferences;
@@ -386,7 +399,6 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
             @Override public boolean dispatchKeyEvent(KeyEvent event) {
                 int direction = focusDirection(event.getKeyCode());
                 if (event.getAction() == KeyEvent.ACTION_DOWN && event.getKeyCode() != KeyEvent.KEYCODE_BACK) {
-                    resetExitPrompt();
                     if (homePage != null && event.getRepeatCount() == 0) homePage.restartRotation();
                 }
                 if(event.getAction()==KeyEvent.ACTION_DOWN&&findFocus()==null
@@ -409,7 +421,6 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
             }
             @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
                 int action = event.getActionMasked();
-                if (action == android.view.MotionEvent.ACTION_DOWN) resetExitPrompt();
                 if (homePage != null && (action == android.view.MotionEvent.ACTION_DOWN
                         || action == android.view.MotionEvent.ACTION_UP)) {
                     homePage.restartRotation();
@@ -485,8 +496,9 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         page.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
 
         configUrl = config.optString("url").trim();
+        lastSites = context.getSharedPreferences("tvbox-last-sites", Context.MODE_PRIVATE);
         show(unconfiguredScreen(), false);
-        if (!configUrl.isEmpty()) openRepository(configUrl, true);
+        if (!configUrl.isEmpty()) openDefaultSite();
         container.addView(root, new FrameLayout.LayoutParams(-1, -1));
         sniffer = new BoxSniffer(context, container, http);
         source.setSniffer(sniffer);
@@ -542,9 +554,9 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     }
 
     private Screen unconfiguredScreen() {
-        return new Screen(Tab.SITES, "站点", true, () -> {
+        return new Screen(Tab.SITES, "TVBox", true, () -> {
             if (!configUrl.isEmpty()) {
-                primary = action(body, "重新加载", () -> openRepository(configUrl, true));
+                primary = action(body, "重新加载", this::openDefaultSite);
                 return;
             }
             TextView hint=ui.text("请在插件地址的 url 参数中指定配置源",24,BoxUi.SUB);
@@ -553,42 +565,159 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         });
     }
 
-    private void openRepository(String url, boolean topLevel) {
+    private void openDefaultSite() {
+        String url = configUrl;
+        JSONArray saved = lastSitePath(url);
         load("正在加载配置…", () -> {
-            source.load(url);
-            List<BoxSource.Site> sites = source.sites();
-            List<BoxSource.Repository> repos = source.repositories();
+            List<StationPage> pages = startupPages(url, saved);
+            BoxSource.Site initial = startupSite(pages, saved);
             return () -> {
-                if (topLevel) {
-                    clearHistory();
-                    configUrl = url;
+                clearHistory();
+                resetStationContent();
+                Screen parent = null;
+                for (StationPage page : pages) parent = stationScreen(page, parent);
+                stations = parent;
+                if (initial == null) {
+                    show(stations, false);
+                    if (!stations.stationChoices.isEmpty()) message("自动加载分站失败，请选择分站");
+                    return;
                 }
-                homes.clear();pages.clear();cancelRecommendations();
-                currentSite = null;
-                List<Choice> choices = new ArrayList<>();
-                for (BoxSource.Repository repo : repos)
-                    choices.add(new Choice(repo.name, () -> openRepository(repo.url, false)));
-                for (BoxSource.Site site : sites) {
-                    knownSites.put(siteKey(site), site);
-                    choices.add(new Choice(site.name, () -> openSite(site)));
-                }
-                Screen next = new Screen(Tab.SITES, "站点", true, () -> {
-                    choices(body, choices, 4, 64);
-                    if (choices.isEmpty()) message("配置里没有可用站点");
-                });
-                next.stationChoices = choices;
-                next.stationSites = sites;
-                show(next, !topLevel);
+                show(new Screen(Tab.HOME, initial.name, false, () ->
+                        primary = action(body, "选择站点", () -> show(stations, false))), false);
+                openSite(initial);
             };
         });
     }
 
+    private JSONArray lastSitePath(String url) {
+        try { return new JSONArray(lastSites.getString(url, "[]")); }
+        catch (org.json.JSONException | ClassCastException invalid) { return new JSONArray(); }
+    }
+
+    private List<StationPage> startupPages(String url, JSONArray saved) throws Exception {
+        List<StationPage> pages = new ArrayList<>();
+        Set<String> visited = new HashSet<>();
+        while (pages.size() < MAX_HISTORY && visited.add(url)) {
+            StationPage page;
+            try { page = readStationPage(url); }
+            catch (Exception failure) {
+                if (pages.isEmpty() || Thread.currentThread().isInterrupted()) throw failure;
+                break;
+            }
+            pages.add(page);
+            String next = pages.size() < saved.length() ? saved.optString(pages.size() - 1) : "";
+            String child = null;
+            for (BoxSource.Repository repo : page.repositories) {
+                if (repo.url.equals(next)) {
+                    child = repo.url;
+                    break;
+                }
+            }
+            if (child == null) {
+                if (firstSite(page.sites) != null || page.repositories.isEmpty()) break;
+                child = page.repositories.get(0).url;
+            }
+            url = child;
+        }
+        return pages;
+    }
+
+    private static BoxSource.Site startupSite(List<StationPage> pages, JSONArray saved) {
+        StationPage page = pages.get(pages.size() - 1);
+        if (saved.length() == pages.size()) {
+            boolean sameRepository = true;
+            for (int i = 1; i < pages.size(); i++) {
+                if (!pages.get(i).url.equals(saved.optString(i - 1))) {
+                    sameRepository = false;
+                    break;
+                }
+            }
+            if (sameRepository) {
+                String id = saved.optString(saved.length() - 1);
+                for (BoxSource.Site site : page.sites) {
+                    if (!stationNotice(site) && rememberedSiteKey(site).equals(id)) return site;
+                }
+            }
+        }
+        return firstSite(page.sites);
+    }
+
+    private static BoxSource.Site firstSite(List<BoxSource.Site> sites) {
+        for (BoxSource.Site site : sites) if (!stationNotice(site)) return site;
+        return null;
+    }
+
+    private static boolean stationNotice(BoxSource.Site site) {
+        return site.ext.isEmpty() && site.name.contains("请勿") && site.name.contains("广告");
+    }
+
+    private static String rememberedSiteKey(BoxSource.Site site) {
+        return site.key.isEmpty() ? "api:" + site.api : "key:" + site.key;
+    }
+
+    private void rememberSite(BoxSource.Site site) {
+        if (stations == null || stations.stationSites == null || !stations.stationSites.contains(site)) return;
+        ArrayDeque<String> path = new ArrayDeque<>();
+        for (Screen page = stations; page.stationParent != null; page = page.stationParent) {
+            path.addFirst(page.stationUrl);
+        }
+        path.addLast(rememberedSiteKey(site));
+        lastSites.edit().putString(configUrl, new JSONArray(path).toString()).apply();
+    }
+
+    private StationPage readStationPage(String url) throws Exception {
+        source.load(url);
+        return new StationPage(url, source.sites(), source.repositories());
+    }
+
+    private void openRepository(String url, Screen parent) {
+        load("正在加载配置…", () -> {
+            StationPage page = readStationPage(url);
+            return () -> {
+                resetStationContent();
+                show(stationScreen(page, parent), true);
+            };
+        });
+    }
+
+    private void resetStationContent() {
+        homes.clear();
+        pages.clear();
+        cancelRecommendations();
+        currentSite = null;
+    }
+
+    private Screen stationScreen(StationPage page, Screen parent) {
+        List<Choice> choices = new ArrayList<>();
+        Screen next = new Screen(Tab.SITES, "站点", true, () -> {
+            choices(body, choices, 4, 64);
+            if (choices.isEmpty()) message("配置里没有可用站点");
+        });
+        next.stationChoices = choices;
+        next.stationSites = page.sites;
+        next.stationUrl = page.url;
+        next.stationParent = parent;
+        for (BoxSource.Repository repo : page.repositories) {
+            choices.add(new Choice(repo.name, () -> openRepository(repo.url, next)));
+        }
+        for (BoxSource.Site site : page.sites) {
+            knownSites.put(siteKey(site), site);
+            choices.add(new Choice(site.name, () -> openSite(site)));
+        }
+        if (parent != null) {
+            choices.add(new Choice("上一级配置", () -> {
+                if (history.peek() == parent) history.pop();
+                show(parent, false);
+            }));
+        }
+        return next;
+    }
+
     private void openSite(BoxSource.Site site) {
         if (pending != null) return;
-        resetExitPrompt();
         cancelCategoryPrefetch();
         cancelRecommendations();
-        if (site.ext.isEmpty() && site.name.contains("请勿") && site.name.contains("广告")) {
+        if (stationNotice(site)) {
             SiteHome notice = new SiteHome(site, null, null, null, site.name);
             Screen home = new Screen(Tab.HOME, site.name, true, () -> {
                 currentSite = notice;
@@ -601,6 +730,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         }
         SiteHome cached = homes.get(siteKey(site));
         if (cached != null && android.os.SystemClock.elapsedRealtime() - cached.created < 120000) {
+            rememberSite(site);
             currentSite=cached;show(homeScreen(cached),false);if(!hasVideos(cached.videos)&&cached.notice.isEmpty())startRecommendations(cached);
             return;
         }
@@ -629,7 +759,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                     }
                     data = new JSONObject();
                     notice = "首页加载失败，可尝试搜索";
-                    if (ICE_CREAM_SANDWICH) errorNotice = legacyFailureDetail(error, notice);
+                    if (ICE_CREAM_SANDWICH) errorNotice = failureDetail(error, notice);
                 }
                 if (Thread.currentThread().isInterrupted() || disposed) {
                     session.close();
@@ -673,6 +803,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         currentSite = model;
         if (model.notice.isEmpty() || model.categories != null || hasVideos(model.videos)) {
             homes.put(siteKey(model.site), model);
+            rememberSite(model.site);
         }
         show(homeScreen(model), false);
         if (!hasVideos(model.videos) && model.notice.isEmpty()) startRecommendations(model);
@@ -1742,12 +1873,12 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                 if (screen != owner) return;
                 pages.put(key, response);
                 if (attempt.lines.isEmpty()) showRouteFailure(attempt, "站点没有返回可播放线路");
-                else startPlayback(attempt, false, true);
+                else startPlayback(attempt, false);
             };
         }, reason -> {
             RoutePlayback attempt = selectPlayback(owner, title, supplied, resume);
             if (supplied.isEmpty()) showRouteFailure(attempt, reason);
-            else startPlayback(attempt, false, true);
+            else startPlayback(attempt, false);
         });
     }
 
@@ -1930,7 +2061,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                     + (music ? " 首" : files ? " 个" : " 集"));
             panel.removeAllViews();
             GridView options = episodeChoices(panel, line.episodes, music, fullTitle, index ->
-                    startPlayback(new RoutePlayback(screen, title, lines, selected[0], index), false, false));
+                    startPlayback(new RoutePlayback(screen, title, lines, selected[0], index), false));
             if (multiple) {
                 options.setOnKeyListener((view, code, event) -> {
                     if (code != KeyEvent.KEYCODE_DPAD_UP || event.getAction() != KeyEvent.ACTION_DOWN
@@ -2042,11 +2173,11 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         return options;
     }
 
-    private void startPlayback(RoutePlayback attempt, boolean fromPlayer, boolean offerRoutesOnFailure) {
-        startPlayback(attempt, fromPlayer, offerRoutesOnFailure, false);
+    private void startPlayback(RoutePlayback attempt, boolean fromPlayer) {
+        startPlayback(attempt, fromPlayer, false);
     }
 
-    private void startPlayback(RoutePlayback attempt, boolean fromPlayer, boolean offerRoutesOnFailure, boolean autoAdvance) {
+    private void startPlayback(RoutePlayback attempt, boolean fromPlayer, boolean autoAdvance) {
         PlayLine line = attempt.lines.get(attempt.selected);
         Episode episode = line.episodes.get(attempt.episode);
         String playerTitle;
@@ -2057,7 +2188,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
             String number = BoxEpisodeLabel.episodeNumber(episode.title, fallback);
             playerTitle = attempt.title + " · " + (number.isEmpty() ? episode.title : number);
         }
-        boolean reportFailure = offerRoutesOnFailure || ICE_CREAM_SANDWICH;
+        boolean firstRoute = !fromPlayer && !autoAdvance && attempt.failed.isEmpty();
         cloudLoginAction = null;
         authorizationFeedbackUntil = 0;
         load(autoAdvance ? null : "正在解析播放地址…", () -> {
@@ -2078,7 +2209,17 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
             if (dash && !(host instanceof ChannelPlugin.PlayerUiHost)) {
                 return () -> toast("播放 DASH 需要更新 nTv");
             }
-            if (reportFailure && !dash && !hostReportsVodFailures()) browseHttp.checkPlayback(address, mediaHeaders);
+            // A failed initial manifest can make older hosts reopen the plugin channel.
+            // Let the player handle a slow manifest and user-selected alternatives.
+            boolean spiderPlaylist = source.isJavaPlaylist(address);
+            boolean reportsFailures = hostReportsVodFailures();
+            if (!dash && (!reportsFailures || firstRoute && spiderPlaylist)) {
+                try {
+                    browseHttp.checkPlayback(address, mediaHeaders, spiderPlaylist);
+                } catch (java.io.InterruptedIOException timeout) {
+                    if (!reportsFailures || Thread.currentThread().isInterrupted()) throw timeout;
+                }
+            }
             return () -> {
                 if (screen != attempt.owner) return;
                 if (dash && fromPlayer && dashPlayer == null && !container.isShown() && !stopHostVod()) {
@@ -2109,7 +2250,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                     playHostVod(url, mediaHeaders, playerTitle, autoAdvance);
                 }
             };
-        }, reportFailure ? reason -> showRouteFailure(attempt, reason) : null);
+        }, reason -> showRouteFailure(attempt, reason));
     }
 
     private boolean hostReportsVodFailures() {
@@ -2147,7 +2288,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         PlayLine line = current.lines.get(current.selected);
         int next = current.episode + 1;
         if (line.music || next >= line.episodes.size()) return false;
-        startPlayback(new RoutePlayback(current.owner, current.title, current.lines, current.selected, next), true, true, true);
+        startPlayback(new RoutePlayback(current.owner, current.title, current.lines, current.selected, next), true, true);
         return true;
     }
 
@@ -2261,7 +2402,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         });
         options.setOnItemClickListener((parent, row, position, id) -> {
             dialog.dismiss();
-            if (position != playing) startPlayback(current.at(current.selected, position), true, true);
+            if (position != playing) startPlayback(current.at(current.selected, position), true);
         });
         int listHeight = Math.min(line.episodes.size() * rowHeight,
                 Math.min(ui.px(360), Math.max(rowHeight, container.getHeight() - ui.px(144))));
@@ -2367,7 +2508,6 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     }
 
     private void openHomeStations() {
-        resetExitPrompt();
         if (stations == null || stations.stationChoices.isEmpty()) {
             switchTab(Tab.SITES);
             return;
@@ -2545,22 +2685,23 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     }
 
     private void showRouteFailure(RoutePlayback attempt, String reason) {
+        if (disposed || screen != attempt.owner) return;
         String detail = reason == null || reason.trim().isEmpty() ? "当前线路无法播放" : reason;
         attempt.failed.add(attempt.selected);
-        if (ICE_CREAM_SANDWICH && !disposed && screen == attempt.owner) {
+        if (ICE_CREAM_SANDWICH) {
             toast(safeFailureDetail(detail));
             if (attempt.failed.size() >= attempt.lines.size()) return;
         }
-        openPlaybackRoutes(attempt, detail);
+        if (!openPlaybackRoutes(attempt, detail) && !ICE_CREAM_SANDWICH) toast(safeFailureDetail(detail));
     }
 
-    private void openPlaybackRoutes(RoutePlayback attempt, String reason) {
-        if (disposed || screen != attempt.owner || !(context instanceof Activity)) return;
+    private boolean openPlaybackRoutes(RoutePlayback attempt, String reason) {
+        if (disposed || screen != attempt.owner || !(context instanceof Activity)) return false;
         RoutePlayback active = playback;
         boolean fromPlayer = active != null && active.lines == attempt.lines
                 && (dashPlayer != null || !container.isShown());
         boolean choosingWhilePlaying = fromPlayer && reason == null;
-        if (!fromPlayer && !root.isShown()) return;
+        if (!fromPlayer && !root.isShown()) return false;
         if (homeMenu != null) homeMenu.dismiss();
 
         Dialog menu = new Dialog(context);
@@ -2633,7 +2774,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                 return;
             }
             menu.dismiss();
-            startPlayback(attempt.at(index, episode), fromPlayer, true);
+            startPlayback(attempt.at(index, episode), fromPlayer);
         });
         if (!attempt.lines.isEmpty()) {
             LinearLayout.LayoutParams listSize = new LinearLayout.LayoutParams(-1, 0, 1);
@@ -2678,6 +2819,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
             routes.requestFocusFromTouch();
             routes.setSelection(next);
         }
+        return true;
     }
 
     private void toast(String text) {
@@ -2704,7 +2846,6 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     private void show(Screen next, boolean push) {
         boolean home = next.isHome();
         boolean keepCurrent = push && !home && screen != null && screen != next;
-        if (screen == null || !screen.isHome() || !home) resetExitPrompt();
         cancelCategoryPrefetch();
         if (grid != null) {
             for (int i = 0; i < grid.getChildCount(); i++) {
@@ -2877,9 +3018,8 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                     String compatibility = unsupportedAndroid(error);
                     String detail = error instanceof IOException ? error.getMessage() : error.getClass().getSimpleName();
                     if (onFailure != null && !(ICE_CREAM_SANDWICH && compatibility != null)) {
-                        String reason = compatibility != null ? compatibility : detail;
-                        if (ICE_CREAM_SANDWICH) reason = legacyFailureDetail(error, "播放地址加载失败");
-                        onFailure.accept(reason == null ? "播放地址加载失败" : reason);
+                        String reason = compatibility != null ? compatibility : failureDetail(error, "播放地址加载失败");
+                        onFailure.accept(reason);
                         return;
                     }
                     if (compatibility != null) {
@@ -2887,7 +3027,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                         return;
                     }
                     message("加载失败 · " + (detail == null ? "请检查站点" : detail));
-                    if (ICE_CREAM_SANDWICH) toast(legacyFailureDetail(error, "加载失败，请稍后重试"));
+                    if (ICE_CREAM_SANDWICH) toast(failureDetail(error, "加载失败，请稍后重试"));
                     if (!root.isShown() && playback != null) host.status(status.getText().toString());
                 });
             }
@@ -2915,9 +3055,11 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         return ICE_CREAM_SANDWICH && invalidComponent ? "当前设备无法运行此站点的组件" : null;
     }
 
-    private static String legacyFailureDetail(Throwable error, String fallback) {
+    private static String failureDetail(Throwable error, String fallback) {
         for (int depth = 0; error != null && depth < 8; depth++, error = error.getCause()) {
-            if (error instanceof java.net.SocketTimeoutException) return "连接超时，请稍后重试";
+            if (error instanceof java.net.SocketTimeoutException
+                    || error instanceof java.io.InterruptedIOException && "timeout".equalsIgnoreCase(error.getMessage()))
+                return "连接超时，请稍后重试";
             if (error instanceof java.net.UnknownHostException || error instanceof java.net.ConnectException)
                 return "无法连接站点，请检查网络";
             if (error instanceof javax.net.ssl.SSLException) return "无法与站点建立安全连接";
@@ -2932,7 +3074,6 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     }
 
     private void showLoading(String title) {
-        resetExitPrompt();
         if (context instanceof Activity && !((Activity) context).isFinishing()) {
             Dialog dialog = new Dialog(context) {
                 @Override public void onBackPressed() {
@@ -3084,22 +3225,16 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     @Override public boolean onBack() {
         if (disposed || screen == null) return false;
         if (pending != null) {
-            resetExitPrompt();
             cancelPending();
             return true;
         }
         Dialog dialog = episodeDialog != null && episodeDialog.isShowing() ? episodeDialog : homeMenu;
         if (dialog != null && dialog.isShowing()) {
-            resetExitPrompt();
             dialog.dismiss();
             return true;
         }
-        if (closeStationPicker()) {
-            resetExitPrompt();
-            return true;
-        }
+        if (closeStationPicker()) return true;
         if (dashPlayer != null) {
-            resetExitPrompt();
             if (!dashPlayer.hideControls()) closeDashPlayer();
             return true;
         }
@@ -3107,30 +3242,8 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
             show(history.pop(), false);
             return true;
         }
-        return confirmExitFromRoot();
-    }
-
-    private boolean confirmExitFromRoot() {
-        if (!(context instanceof Activity)) return false;
-        long now = SystemClock.elapsedRealtime();
-        boolean confirmed = exitBackPressedAt != 0L && now - exitBackPressedAt <= EXIT_BACK_WINDOW_MS;
-        resetExitPrompt();
-        if (confirmed) {
-            ((Activity) context).finish();
-        } else {
-            exitBackPressedAt = now;
-            exitPrompt = Toast.makeText(context, "再按一次返回键退出应用", Toast.LENGTH_SHORT);
-            exitPrompt.show();
-        }
-        return true;
-    }
-
-    private void resetExitPrompt() {
-        exitBackPressedAt = 0L;
-        if (exitPrompt != null) {
-            exitPrompt.cancel();
-            exitPrompt = null;
-        }
+        // The host owns the confirmation and restoration of its channel list.
+        return false;
     }
 
     private void cancelPending() {
@@ -3148,7 +3261,6 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
 
     @Override public void setActive(boolean active) {
         if (!active) {
-            resetExitPrompt();
             cancelHomePreview();
             cancelCategoryPrefetch();
         }
@@ -3181,7 +3293,6 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     @Override public void dispose() {
         if (disposed) return;
         disposed = true;
-        resetExitPrompt();
         cancelCategoryPrefetch();
         categoryWorker.shutdownNow();
         closeStationPicker();

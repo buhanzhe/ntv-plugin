@@ -79,13 +79,13 @@ with zipfile.ZipFile(jar, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
         info.compress_type = zipfile.ZIP_DEFLATED
         archive.writestr(info, data)
     write('classes.dex', (dex / 'classes.dex').read_bytes())
-    write('channel-plugin.json', json.dumps(dict(api=1, version=6, minSdk=14, native=True,
+    write('channel-plugin.json', json.dumps(dict(api=1, version=7, minSdk=14, native=True,
           entry='xiao.bu.channel.files.FileBrowserPlugin')))
     for name in ['NOTICE', 'LICENSE-jcifs', 'LICENSE-slf4j', 'LICENSE-bouncycastle']:
         write(name, (HERE / name).read_bytes().replace(b'\r\n', b'\n'))
 digest = hashlib.sha256(jar.read_bytes()).hexdigest()
-(dist / 'file-browser.sha256').write_text(digest + '\n', encoding='ascii')
+(dist / 'file-browser.sha256').write_bytes((digest + '\n').encode('ascii'))
 # This is a deployment template until the JAR is published to the given HTTPS host.
-(dist / 'example.m3u').write_text('#EXTM3U\n#EXTINF:-1 group-title="视频",文件浏览\n'
-        'https://raw.githubusercontent.com/buhanzhe/ntv-plugin/main/plugins/file-browser/dist/file-browser.jar?sha256=' + digest + '\n', encoding='utf-8')
+(dist / 'example.m3u').write_bytes(('#EXTM3U\n#EXTINF:-1 group-title="视频",文件浏览\n'
+        'https://raw.githubusercontent.com/buhanzhe/ntv-plugin/main/plugins/file-browser/dist/file-browser.jar?sha256=' + digest + '\n').encode('utf-8'))
 print(f'Built {jar}: {jar.stat().st_size} bytes, SHA-256 {digest}')

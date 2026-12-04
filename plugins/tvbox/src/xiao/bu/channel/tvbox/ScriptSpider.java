@@ -1,32 +1,86 @@
 package xiao.bu.channel.tvbox;
 
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.security.MessageDigest;
 import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
+import okhttp3.HttpUrl;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import xiao.bu.tv.jar.ChannelPlugin;
 
 final class ScriptSpider {
-    static BoxSource.Spider python(ChannelPlugin.VodHost host, BoxHttp http, String url, String extend, String key)
-            throws Exception {
-        String session = UUID.randomUUID().toString();
-        JSONObject init = new JSONObject().put("action", "init").put("session", session)
-                .put("origin", url).put("siteKey", key).put("extend", extend)
-                .put("source", http.text(url, 2 * 1024 * 1024));
-        host.python(init);
-        return new BoxSource.Spider() {
-            public JSONObject invoke(String method, Object... args) throws Exception {
-                return host.python(new JSONObject().put("action", method).put("session", session)
-                        .put("args", new JSONArray(java.util.Arrays.asList(args))));
+    static final class Python implements BoxSource.Spider, LocalSpiderProxy.Source {
+        private final String session = UUID.randomUUID().toString();
+        private final ChannelPlugin.VodHost host;
+        private final LocalSpiderProxy server;
+        private final File cache;
+        private final HttpUrl proxyUrl;
+
+        Python(ChannelPlugin.VodHost host, BoxHttp http, LocalSpiderProxy server, File cache,
+               String url, String extend, String key) throws Exception {
+            this.host = host;
+            this.server = server;
+            this.cache = cache;
+            String code = http.text(url, 2 * 1024 * 1024);
+            proxyUrl = BoxHttp.url(server.attach(session, this));
+            try {
+                host.python(request("init").put("origin", url).put("siteKey", key).put("extend", extend)
+                        .put("source", code).put("proxyUrl", proxyUrl.toString()));
+            } catch (Exception | LinkageError failure) {
+                server.detach(session);
+                throw failure;
             }
-            public void close() {
-                try { host.python(new JSONObject().put("action", "close").put("session", session)); }
-                catch (Exception ignored) { }
+        }
+
+        private JSONObject request(String action) throws Exception {
+            return new JSONObject().put("action", action).put("session", session);
+        }
+
+        public JSONObject invoke(String method, Object... args) throws Exception {
+            return host.python(request(method).put("args", new JSONArray(java.util.Arrays.asList(args))));
+        }
+
+        String playbackUrl(String text, String query) {
+            if (query != null) text = proxyUrl.newBuilder().encodedQuery(query).build().toString();
+            HttpUrl media = HttpUrl.parse(text);
+            if (media != null && media.host().equals(proxyUrl.host()) && media.port() == proxyUrl.port()
+                    && media.encodedPath().equals(proxyUrl.encodedPath())
+                    && LocalSpiderProxy.requestsPlaylist(media)) {
+                return media.newBuilder().encodedPath(media.encodedPath() + ".m3u8").build().toString();
             }
-        };
+            return text;
+        }
+
+        public Object[] proxy(Map<String, String> args) throws Exception {
+            File body = File.createTempFile("tvbox-python-", ".body", cache);
+            try {
+                JSONObject result = host.python(request("localProxy").put("params", new JSONObject(args))
+                        .put("output", body.getAbsolutePath()));
+                Map<String, String> headers = new HashMap<>();
+                JSONObject supplied = result.optJSONObject("headers");
+                if (supplied != null) for (java.util.Iterator<String> names = supplied.keys(); names.hasNext();) {
+                    String name = names.next();
+                    if (!"Content-Length".equalsIgnoreCase(name)) headers.put(name, supplied.getString(name));
+                }
+                headers.put("Content-Length", Long.toString(body.length()));
+                return new Object[]{result.getInt("status"), result.getString("mime"),
+                        new FileInputStream(body), headers};
+            } finally {
+                // The socket still owns the opened file descriptor after unlinking.
+                body.delete();
+            }
+        }
+
+        public void close() {
+            server.detach(session);
+            try { host.python(request("close")); }
+            catch (Exception ignored) { }
+        }
     }
 
     static final class Js implements BoxSource.Spider {

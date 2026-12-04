@@ -154,7 +154,8 @@ final class BoxSource implements Closeable {
         String extend = site.ext;
         if (extend.startsWith("./") || extend.startsWith("../")) extend = resource(extend);
         if (site.java()) spider = jars.open(site, scriptLocation(site), extend, ownsJars, http);
-        else if (site.python()) spider = ScriptSpider.python(host, http, scriptLocation(site), extend, site.key);
+        else if (site.python()) spider = new ScriptSpider.Python(host, http, jars.proxy(),
+                context.getCacheDir(), scriptLocation(site), extend, site.key);
         else if (site.javascript()) spider = new ScriptSpider.Js(host, http, assets, scriptLocation(site), extend, site.key);
         current = site;
     }
@@ -193,6 +194,10 @@ final class BoxSource implements Closeable {
     JSONObject action(String action) throws Exception {
         if (current == null || !current.java()) throw new IOException("站点未提供此操作");
         return spider.invoke("action", action);
+    }
+
+    boolean isJavaPlaylist(HttpUrl address) {
+        return spider instanceof JavaSpider && jars.isJavaPlaylist(address);
     }
 
     JSONObject play(String flag, String id) throws Exception {
@@ -257,7 +262,7 @@ final class BoxSource implements Closeable {
             for (int i = 0; i < options.length(); i++) {
                 JSONObject entry = options.optJSONObject(i);
                 String option = entry == null ? options.optString(i) : entry.optString("url");
-                if (spiderProxyUrl(option) || HttpUrl.parse(option) != null
+                if (LocalSpiderProxy.legacyQuery(option) != null || HttpUrl.parse(option) != null
                         || option.startsWith("/") || option.startsWith("./") || option.startsWith("../")) {
                     text = option;
                     break;
@@ -265,11 +270,13 @@ final class BoxSource implements Closeable {
             }
         }
         if (text.isEmpty()) throw new IOException("站点没有返回可播放地址");
-        if (spiderProxyUrl(text)) {
+        String query = LocalSpiderProxy.legacyQuery(text);
+        if (spider instanceof ScriptSpider.Python) {
+            return ((ScriptSpider.Python) spider).playbackUrl(text, query);
+        }
+        if (query != null) {
             if (current == null || !current.java()) throw new IOException("该站点未提供 Java 播放代理");
-            String query = text.startsWith("proxy://") ? text.substring("proxy://".length())
-                    : android.net.Uri.parse(text).getEncodedQuery();
-            text = com.github.catvod.Proxy.getUrl(true) + (query == null || query.isEmpty() ? "" : "?" + query);
+            text = LocalSpiderProxy.withQuery(com.github.catvod.Proxy.getUrl(true), query);
         }
         if (current != null && current.java()) {
             HttpUrl local = BoxHttp.url(com.github.catvod.Proxy.getUrl(true));
@@ -277,18 +284,10 @@ final class BoxSource implements Closeable {
             // Preserve the HLS type across the private proxy so nTv rewrites HTTPS segments.
             if (media != null && media.host().equals(local.host()) && media.port() == local.port()
                     && media.encodedPath().equals(local.encodedPath())
-                    && ("m3u8".equalsIgnoreCase(media.queryParameter("do"))
-                        || "m3u8".equalsIgnoreCase(media.queryParameter("type"))))
+                    && LocalSpiderProxy.requestsPlaylist(media))
                 return media.newBuilder().encodedPath(media.encodedPath() + ".m3u8").build().toString();
         }
         return text;
-    }
-
-    private static boolean spiderProxyUrl(String text) {
-        if (text.startsWith("proxy://")) return true;
-        android.net.Uri uri = android.net.Uri.parse(text);
-        return "http".equalsIgnoreCase(uri.getScheme()) && "/proxy".equals(uri.getPath())
-                && ("127.0.0.1".equals(uri.getHost()) || "localhost".equalsIgnoreCase(uri.getHost()));
     }
 
     private JSONObject parse(String flag, String prefix, String url) throws Exception {

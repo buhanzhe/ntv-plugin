@@ -60,7 +60,7 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
         if (!(host instanceof DirectoryHost)) throw new IllegalArgumentException("请更新 nTv 宿主");
         this.context = context; this.host = (DirectoryHost)host;
         root = new FileUi.Surface(context) {
-            public boolean dispatchKeyEvent(KeyEvent event) {
+            @Override public boolean dispatchKeyEvent(KeyEvent event) {
                 if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
                     if (event.getAction() == KeyEvent.ACTION_UP) return onBack();
                     return current != null || form != null || discovery != null || accessShell!=null || video != null;
@@ -76,7 +76,13 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
                         controller.show(); return true;
                     }
                 }
-                return super.dispatchKeyEvent(event);
+                if (super.dispatchKeyEvent(event)) return true;
+                if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
+                int direction = focusDirection(event.getKeyCode());
+                if (direction == 0) return false;
+                // The host forwards remote keys directly to this view.
+                View next = FocusFinder.getInstance().findNextFocus(this, findFocus(), direction);
+                return next != null && next.requestFocus(direction);
             }
             public void onWindowFocusChanged(boolean focused){super.onWindowFocusChanged(focused);if(focused)resumeAccess();}
         };
@@ -112,6 +118,16 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
         status = label("", 11); browser.addView(status);
         home(); return root;
     }
+    private static int focusDirection(int key) {
+        switch (key) {
+            case KeyEvent.KEYCODE_DPAD_UP: return View.FOCUS_UP;
+            case KeyEvent.KEYCODE_DPAD_DOWN: return View.FOCUS_DOWN;
+            case KeyEvent.KEYCODE_DPAD_LEFT: return View.FOCUS_LEFT;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: return View.FOCUS_RIGHT;
+            default: return 0;
+        }
+    }
+
     private void home() {
         cancelPermission();
         stack.clear();selections.clear(); current = null;nextSelection=homeSelection[storageTab]; path.setText(storageTab==0?"资料库  /  本机存储":"设备  /  U 盘与移动硬盘");
@@ -453,7 +469,9 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
         LinearLayout strip=column();strip.setPadding(dp(9),dp(12),dp(9),dp(10));strip.setBackgroundDrawable(FileUi.plate(0x885575a2,0x553f597e,dp(18),0x8891b8e8));
         LinearLayout brand=new LinearLayout(context);brand.setGravity(Gravity.CENTER_VERTICAL);brand.addView(FileUi.appIcon(context),new LinearLayout.LayoutParams(dp(32),dp(32)));TextView name=label("文件",21);LinearLayout.LayoutParams word=new LinearLayout.LayoutParams(-2,-2);word.leftMargin=dp(9);brand.addView(name,word);strip.addView(brand);strip.addView(label("位置",11));
         Button[] choices=new Button[3];String[] titles={"本机","外接存储","SMB"};
-        for(int i=0;i<3;i++){final int target=i;Button tab=new Button(context);tab.setText(titles[i]);FileUi.button(tab,i==active);android.graphics.drawable.BitmapDrawable icon=new android.graphics.drawable.BitmapDrawable(context.getResources(),FileUi.glyph(i==2?2:1));icon.setBounds(0,0,dp(21),dp(20));tab.setCompoundDrawables(icon,null,null,null);tab.setCompoundDrawablePadding(dp(6));tab.setGravity(Gravity.CENTER_VERTICAL|Gravity.LEFT);LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,dp(35));params.bottomMargin=dp(5);strip.addView(tab,params);choices[i]=tab;
+        for(int i=0;i<3;i++){final int target=i;Button tab=new Button(context);tab.setText(titles[i]);FileUi.button(tab,i==active);
+            tab.setCompoundDrawables(FileUi.sidebarIcon(context, i == 2 ? 2 : 1, 21, 20), null, null, null);
+            tab.setCompoundDrawablePadding(dp(6));tab.setGravity(Gravity.CENTER_VERTICAL|Gravity.LEFT);LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,dp(35));params.bottomMargin=dp(5);strip.addView(tab,params);choices[i]=tab;
             tab.setOnKeyListener((v,key,event)->{if(event.getAction()==KeyEvent.ACTION_DOWN&&key==KeyEvent.KEYCODE_DPAD_RIGHT){GridView grid=discovery!=null?devices:list;if(grid!=null&&grid.getCount()>0){grid.requestFocus();grid.setSelection(Math.max(0,grid.getSelectedItemPosition()));return true;}}return false;});
             tab.setOnClickListener(v->{if(form!=null)closeForm();if(target==2){discover();return;}closeDiscovery();storageTab=target;for(int j=0;j<3;j++)FileUi.button(browserTabs[j],j==target);home();});}
         strip.addView(new View(context),new LinearLayout.LayoutParams(1,0,1));if(Build.VERSION.SDK_INT>=21){button(strip,"添加文件夹",()->{closeDiscovery();chooseTree();});if(remember)accessButton=(Button)strip.getChildAt(strip.getChildCount()-1);}button(strip,"刷新",()->{if(discovery!=null)discover();else if(current==null)home();else navigate(current,false);});strip.addView(label("方向键选择\n确定打开\n返回上一级",10));if(remember)browserTabs=choices;else discoveryTabs=choices;return strip;

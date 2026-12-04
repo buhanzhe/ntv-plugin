@@ -34,6 +34,7 @@ _actions = {
     "homeContent", "homeVideoContent", "categoryContent", "detailContent",
     "searchContent", "playerContent", "liveContent", "action"
 }
+_proxy_limit = 16 * 1024 * 1024
 
 
 def load(code, origin):
@@ -51,6 +52,38 @@ def invoke_compatible(function, arguments):
         signature.bind(*arguments[:-1])
         return function(*arguments[:-1])
     return function(*arguments)
+
+
+def proxy(spider, request):
+    function = getattr(spider, "localProxy", None) or getattr(spider, "proxy", None)
+    if function is None:
+        raise ValueError("Python spider has no local proxy")
+    parts = function(request["params"])
+    if not isinstance(parts, (list, tuple)) or len(parts) < 3:
+        raise ValueError("Invalid Python proxy response")
+    status, mime, body = parts[:3]
+    headers = parts[3] if len(parts) > 3 else {}
+    if isinstance(body, str):
+        body = body.encode()
+    elif isinstance(body, (dict, list)):
+        body = json.dumps(body, ensure_ascii=False).encode()
+    with open(request["output"], "wb") as output:
+        if hasattr(body, "read"):
+            try:
+                remaining = _proxy_limit
+                while chunk := body.read(32768):
+                    remaining -= len(chunk)
+                    if remaining < 0:
+                        raise ValueError("Python proxy response is too large")
+                    output.write(chunk)
+            finally:
+                body.close()
+        elif body is not None:
+            if not isinstance(body, (bytes, bytearray, memoryview)) or len(body) > _proxy_limit:
+                raise ValueError("Invalid or oversized Python proxy response")
+            output.write(body)
+    return {"status": int(status), "mime": mime or "application/octet-stream",
+            "headers": headers if isinstance(headers, dict) else {}}
 
 
 def run(request):
@@ -72,6 +105,7 @@ def run(request):
             raise ValueError("Too many active Python spiders")
         spider = load(request["source"], request.get("origin", "spider.py")).Spider()
         spider.siteKey = request.get("siteKey", session)
+        spider._ntv_proxy_url = request.get("proxyUrl", "")
         spider.init(request.get("extend", ""))
         _sessions[session] = spider
         return {}
@@ -80,6 +114,8 @@ def run(request):
         if spider is not None and hasattr(spider, "destroy"):
             spider.destroy()
         return {}
+    if action == "localProxy":
+        return proxy(_sessions[session], request)
     if action not in _actions:
         raise ValueError("Invalid Python spider operation")
     spider = _sessions[session]

@@ -6,4 +6,4 @@
 
 TVBox 使用自己的配置地址，通过 JAR 地址的 `url` 参数传入。
 
-发布打包使用 `python scripts/prepare_release.py v1.0.6 --output release`，输出目录须为空。
+发布打包使用 `python scripts/prepare_release.py v1.0.7 --output release`，输出目录须为空。

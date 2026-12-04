@@ -1,12 +1,16 @@
 package xiao.bu.channel.tvbox;
 
 import java.io.BufferedInputStream;
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.OutputStreamWriter;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -18,17 +22,26 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import okhttp3.HttpUrl;
 
 final class LocalSpiderProxy implements Closeable {
     interface Source { Object[] proxy(Map<String, String> arguments) throws Exception; }
 
+    private static final Pattern LEGACY_PROXY = Pattern.compile(
+            "(?i)http://(?:127\\.0\\.0\\.1|localhost)(?::(?:-1|[0-9]+))?/proxy(?:\\?([^#]*))?(?:#.*)?");
+    private static final Pattern PLAYLIST_URI = Pattern.compile("([:,]\\s*URI=\")([^\"]*)(\")");
+    private static final String HLS_HEADER = "#EXTM3U";
+
     private final ServerSocket listener = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"));
     private final String route = "/proxy/" + UUID.randomUUID();
     private final Set<Socket> clients = Collections.synchronizedSet(new HashSet<>());
+    private final Map<String, Source> sessions = new ConcurrentHashMap<>();
     private final ThreadPoolExecutor worker = new ThreadPoolExecutor(2, 4, 30, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(2));
     private volatile Source spider;
@@ -37,9 +50,42 @@ final class LocalSpiderProxy implements Closeable {
         new Thread(this::listen, "tvbox-proxy").start();
     }
 
-    String url() { return "http://127.0.0.1:" + listener.getLocalPort() + route; }
+    String url() { return address(route); }
+    private String address(String path) { return "http://127.0.0.1:" + listener.getLocalPort() + path; }
+
+    boolean isJavaPlaylist(HttpUrl url) {
+        return "127.0.0.1".equals(url.host()) && url.port() == listener.getLocalPort()
+                && route.equals(routePath(url.encodedPath())) && requestsPlaylist(url);
+    }
+
+    static String legacyQuery(String url) {
+        if (url.startsWith("proxy://")) return url.substring("proxy://".length());
+        Matcher address = LEGACY_PROXY.matcher(url);
+        if (!address.matches()) return null;
+        String query = address.group(1);
+        return query == null ? "" : query;
+    }
+
+    static String withQuery(String address, String query) {
+        return query.isEmpty() ? address : address + "?" + query;
+    }
+
+    static boolean requestsPlaylist(HttpUrl url) {
+        return url.encodedPath().toLowerCase(Locale.US).endsWith(".m3u8")
+                || "m3u8".equalsIgnoreCase(url.queryParameter("do"))
+                || "m3u8".equalsIgnoreCase(url.queryParameter("type"));
+    }
+
     void set(Source source) { spider = source; }
     void clear(Source source) { if (spider == source) spider = null; }
+
+    synchronized String attach(String session, Source source) throws IOException {
+        if (listener.isClosed()) throw new IOException("播放代理已关闭");
+        sessions.put(route + "/" + session, source);
+        return url() + "/" + session;
+    }
+
+    void detach(String session) { sessions.remove(route + "/" + session); }
 
     private void listen() {
         while (!listener.isClosed()) {
@@ -60,8 +106,9 @@ final class LocalSpiderProxy implements Closeable {
             if (line.length < 2 || !line[1].startsWith("/") || !("GET".equals(line[0]) || "HEAD".equals(line[0]))) return;
             OutputStream output = socket.getOutputStream();
             HttpUrl url = HttpUrl.parse("http://127.0.0.1" + line[1]);
-            Source source = spider;
-            if (url == null || !matches(url.encodedPath()) || source == null) {
+            String path = url == null ? "" : routePath(url.encodedPath());
+            Source source = route.equals(path) ? spider : sessions.get(path);
+            if (source == null) {
                 response(output, 404, "text/plain", null, null, false);
                 return;
             }
@@ -91,35 +138,93 @@ final class LocalSpiderProxy implements Closeable {
             InputStream stream = content instanceof InputStream ? (InputStream) content
                     : content instanceof byte[] ? new ByteArrayInputStream((byte[]) content)
                     : content instanceof String ? new ByteArrayInputStream(((String) content).getBytes("UTF-8")) : null;
-            response(output, code, String.valueOf(result[1]), stream, result.length > 3 ? result[3] : null,
-                    "GET".equals(line[0]));
+            String mime = String.valueOf(result[1]);
+            Object headers = result.length > 3 ? result[3] : null;
+            String playlistProxy = code == 200 && (mime.toLowerCase(Locale.US).contains("mpegurl")
+                    || requestsPlaylist(url)) ? address(path) : null;
+            response(output, code, mime, stream, headers, "GET".equals(line[0]), playlistProxy);
         } catch (IOException | RuntimeException ignored) {
         } finally { remove(socket); }
     }
 
-    private boolean matches(String path) {
-        return route.equals(path) || path.startsWith(route + ".")
-                && path.substring(route.length() + 1).matches("[a-z0-9]{1,6}");
+    private static String routePath(String path) {
+        int dot = path.lastIndexOf('.');
+        if (dot >= 0 && path.substring(dot + 1).matches("[a-z0-9]{1,6}")) {
+            path = path.substring(0, dot);
+        }
+        return path;
     }
 
     private static void response(OutputStream out, int code, String mime, InputStream stream, Object headers,
                                  boolean sendBody) throws IOException {
+        response(out, code, mime, stream, headers, sendBody, null);
+    }
+
+    private static void response(OutputStream out, int code, String mime, InputStream stream, Object headers,
+                                 boolean sendBody, String playlistProxy) throws IOException {
         try (InputStream body = stream) {
+            BufferedInputStream playlist = sendBody && body != null && playlistProxy != null
+                    ? new BufferedInputStream(body) : null;
+            boolean rewrite = playlist != null && isPlaylist(playlist);
             if (code < 200 || code > 599) code = 502;
             StringBuilder response = new StringBuilder("HTTP/1.1 ").append(code).append(" Response\r\nConnection: close\r\n");
             if (safe(mime)) response.append("Content-Type: ").append(mime).append("\r\n");
             if (headers instanceof Map) for (Map.Entry<?, ?> header : ((Map<?, ?>) headers).entrySet()) {
                 String key = String.valueOf(header.getKey()), value = String.valueOf(header.getValue());
+                if (rewrite && key.matches("(?i)content-length|content-range|accept-ranges|content-encoding")) continue;
                 if (key.matches("(?i)content-length|content-range|accept-ranges|content-encoding|location|cache-control") && safe(value))
                     response.append(key).append(": ").append(value).append("\r\n");
             }
             out.write(response.append("\r\n").toString().getBytes("UTF-8"));
-            if (sendBody && body != null) {
+            if (rewrite) {
+                writePlaylist(playlist, out, playlistProxy);
+            } else if (sendBody && body != null) {
+                InputStream input = playlist == null ? body : playlist;
                 byte[] buffer = new byte[32768];
-                for (int n; (n = body.read(buffer)) != -1;) out.write(buffer, 0, n);
+                for (int n; (n = input.read(buffer)) != -1;) out.write(buffer, 0, n);
             }
             out.flush();
         }
+    }
+
+    private static boolean isPlaylist(BufferedInputStream input) throws IOException {
+        input.mark(3 + HLS_HEADER.length());
+        try {
+            int first = input.read();
+            if (first == 0xef && input.read() == 0xbb && input.read() == 0xbf) first = input.read();
+            if (first != HLS_HEADER.charAt(0)) return false;
+            for (int i = 1; i < HLS_HEADER.length(); i++) {
+                if (input.read() != HLS_HEADER.charAt(i)) return false;
+            }
+            return true;
+        } finally {
+            input.reset();
+        }
+    }
+
+    private static void writePlaylist(InputStream input, OutputStream output, String proxy) throws IOException {
+        BufferedReader reader = new BufferedReader(new InputStreamReader(input, "UTF-8"));
+        BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(output, "UTF-8"));
+        for (String line; (line = reader.readLine()) != null;) {
+            String address = line.trim();
+            if (!address.startsWith("#")) {
+                String query = legacyQuery(address);
+                if (query != null) line = withQuery(proxy, query);
+            } else if (line.startsWith("#EXT-X-") && line.contains("URI=")) {
+                Matcher attributes = PLAYLIST_URI.matcher(line);
+                StringBuffer rewritten = new StringBuffer();
+                while (attributes.find()) {
+                    String query = legacyQuery(attributes.group(2));
+                    if (query == null) continue;
+                    String value = attributes.group(1) + withQuery(proxy, query) + attributes.group(3);
+                    attributes.appendReplacement(rewritten, Matcher.quoteReplacement(value));
+                }
+                line = attributes.appendTail(rewritten).toString();
+            }
+            writer.write(line);
+            writer.write('\n');
+        }
+        writer.flush();
     }
 
     private static boolean safe(String value) { return value.indexOf('\r') < 0 && value.indexOf('\n') < 0; }
@@ -138,8 +243,9 @@ final class LocalSpiderProxy implements Closeable {
         try { socket.close(); } catch (IOException ignored) { }
     }
 
-    public void close() {
+    public synchronized void close() {
         spider = null;
+        sessions.clear();
         try { listener.close(); } catch (IOException ignored) { }
         worker.shutdownNow();
         synchronized (clients) {

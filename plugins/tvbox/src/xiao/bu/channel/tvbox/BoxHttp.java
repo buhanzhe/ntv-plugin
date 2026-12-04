@@ -92,7 +92,7 @@ final class BoxHttp {
         return client.newBuilder().callTimeout(4, TimeUnit.SECONDS).build().newCall(request.build()).execute();
     }
 
-    void checkPlayback(HttpUrl address, JSONObject headers) throws Exception {
+    void checkPlayback(HttpUrl address, JSONObject headers, boolean playlist) throws Exception {
         try (Response response = probeMedia(address, headers)) {
             if (!response.isSuccessful()) throw new IOException("线路暂不可用（HTTP " + response.code() + "）");
             ResponseBody body = response.body();
@@ -100,6 +100,10 @@ final class BoxHttp {
             MediaType type = body.contentType();
             if (type != null && ("html".equals(type.subtype()) || "json".equals(type.subtype()))) {
                 throw new IOException("线路返回了网页或接口提示");
+            }
+            if (playlist && !body.source().rangeEquals(0, ByteString.encodeUtf8("#EXTM3U"))
+                    && !body.source().rangeEquals(0, ByteString.encodeUtf8("\ufeff#EXTM3U"))) {
+                throw new IOException("线路未返回有效的播放清单");
             }
         }
     }

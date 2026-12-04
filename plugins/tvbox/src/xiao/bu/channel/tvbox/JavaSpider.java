@@ -36,9 +36,18 @@ final class JavaSpider implements BoxSource.Spider, LocalSpiderProxy.Source {
 
         Jars(Context context, BoxHttp http) { this.context = context; this.http = http; }
 
-        synchronized JavaSpider open(BoxSource.Site site, String specification, String extend, boolean activate, BoxHttp transport) throws Exception {
+        synchronized LocalSpiderProxy proxy() throws IOException {
             if (closed || Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException("爬虫加载已取消");
             if (proxy == null) proxy = new LocalSpiderProxy();
+            return proxy;
+        }
+
+        synchronized boolean isJavaPlaylist(okhttp3.HttpUrl address) {
+            return proxy != null && proxy.isJavaPlaylist(address);
+        }
+
+        synchronized JavaSpider open(BoxSource.Site site, String specification, String extend, boolean activate, BoxHttp transport) throws Exception {
+            LocalSpiderProxy proxy = proxy();
             Proxy.configure(proxy.url());
             Loaded cached = loaders.get(specification);
             long age = cached == null ? Long.MAX_VALUE : System.currentTimeMillis() - cached.created;
