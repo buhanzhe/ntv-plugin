@@ -1115,6 +1115,7 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
                 long at=player.position();
                 main.post(()->{if(player!=null&&request==playbackGeneration)recoverPlayback(live,at,error,track,transport);});
             }
+            public void slowVideo(){recoverSlowVideo();}
         });
         player.title(route.title,playbackDetails(live));
         content.addView(player,new FrameLayout.LayoutParams(-1,-1));
@@ -1230,6 +1231,22 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
         }
         player.terminalFailure(error);
         message(error,true);
+    }
+
+    private void recoverSlowVideo() {
+        if(player==null||playData==null||selectedStream==null||playingGeneration!=playbackGeneration)return;
+        try{
+            JSONArray compatible=rejectedDashTracks.size()<2
+                    ?BlStreams.compatibleDash(playData,selectedStream,BlStreams.Track.VIDEO,rejectedDashTracks)
+                    :new JSONArray();
+            JSONObject next=compatible.optJSONObject(0);
+            if(next==null)return;
+            String choice=qualityName(next.optInt("bl_quality"));
+            api.diagnostics.record("视频持续掉帧",new java.io.IOException("解码器连续丢帧"),"保留播放进度并切换到 "+choice);
+            message("视频持续掉帧，正在切换到 "+choice,false);
+            playbackGeneration++;
+            playSelection(compatible,player.position(),false);
+        }catch(JSONException error){api.diagnostics.record("流畅画质选择失败",error,"");}
     }
 
     private int currentQuality(){

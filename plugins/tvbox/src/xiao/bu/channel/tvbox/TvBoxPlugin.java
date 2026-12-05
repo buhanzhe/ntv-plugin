@@ -3287,7 +3287,8 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     }
 
     @Override public void update(long positionMs, boolean playing) {
-        if (playing && dashPlayer == null) recordPlayback(playback);
+        if (dashPlayer != null) dashPlayer.reportPlayback();
+        else if (playing) recordPlayback(playback);
     }
 
     @Override public void dispose() {

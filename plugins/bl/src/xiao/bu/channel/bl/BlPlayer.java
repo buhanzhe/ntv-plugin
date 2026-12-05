@@ -20,7 +20,7 @@ import tv.danmaku.ijk.media.player.*;
 
 /** BBLL control geometry rebuilt as native API-14 Views; no Activity or UI framework dependency. */
 final class BlPlayer extends FrameLayout implements SurfaceHolder.Callback,BlDanmaku.Clock {
-    interface Actions {void settings();void episodes();void comments();void subtitle();void more();void diagnostics();void related();void up();void step(int delta);void order();void exit();void complete();void position(long at);void failure(String error,BlStreams.Track track,boolean transport);}
+    interface Actions {void settings();void episodes();void comments();void subtitle();void more();void diagnostics();void related();void up();void step(int delta);void order();void exit();void complete();void position(long at);void failure(String error,BlStreams.Track track,boolean transport);void slowVideo();}
     private final BlUi ui;private final BlMediaProxy proxy;private final Actions actions;private final BlApi api;private final BlImages images;private final SharedPreferences prefs;
     private SurfaceView surface;
     private final View videoCover;
@@ -53,6 +53,7 @@ final class BlPlayer extends FrameLayout implements SurfaceHolder.Callback,BlDan
     private final Runnable tick=new Runnable(){public void run(){
         if(closed||!active)return;
         checkPreparingTransport();
+        if(engine instanceof BlDashPlayer&&((BlDashPlayer)engine).sampleVideoOutput())actions.slowVideo();
         long at=position(),length=duration();
         if(!seeking)updateTime(at,length);
         seek.update(at,length,buffered);
@@ -174,7 +175,13 @@ final class BlPlayer extends FrameLayout implements SurfaceHolder.Callback,BlDan
     private void createEngine(){
         try{
             api.clearTransportFailure(source);
-            IMediaPlayer p;if(!audio.isEmpty()&&Build.VERSION.SDK_INT>=16)p=new BlDashPlayer(ui.context,api,audio,lines(),BlApi.array(streams.optJSONObject(segment),"bl_audio_backups"),!decodedAudioOnly,diskBuffer,mediaBytes);
+            IMediaPlayer p;
+            if(!audio.isEmpty()&&Build.VERSION.SDK_INT>=16){
+                JSONObject item=streams.getJSONObject(segment);
+                p=new BlDashPlayer(ui.context,api,audio,lines(),BlApi.array(item,"bl_audio_backups"),
+                        !decodedAudioOnly,diskBuffer,mediaBytes,(float)item.optDouble("bl_source_fps",0),
+                        item.optInt("bl_quality")>=BlStreams.QUALITY_4K,item.optLong("bl_video_bitrate",-1));
+            }
             else if(!systemPlayer){
                 IjkMediaPlayer.loadLibrariesOnce(null);
                 IjkMediaPlayer ijk=new IjkMediaPlayer();

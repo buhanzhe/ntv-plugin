@@ -1,10 +1,14 @@
 package xiao.bu.channel.tvbox;
 
 import android.net.Uri;
+import android.os.Bundle;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.SurfaceView;
 import android.view.TextureView;
+import android.view.View;
 import android.view.ViewConfiguration;
 import android.widget.FrameLayout;
 import com.google.android.exoplayer2.C;
@@ -12,6 +16,7 @@ import com.google.android.exoplayer2.DefaultLoadControl;
 import com.google.android.exoplayer2.DefaultRenderersFactory;
 import com.google.android.exoplayer2.ExoPlaybackException;
 import com.google.android.exoplayer2.ExoPlayerFactory;
+import com.google.android.exoplayer2.Format;
 import com.google.android.exoplayer2.Player;
 import com.google.android.exoplayer2.PlaybackParameters;
 import com.google.android.exoplayer2.SimpleExoPlayer;
@@ -27,9 +32,11 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import okhttp3.Call;
 import okhttp3.Response;
 import org.json.JSONObject;
+import xiao.bu.channel.bl.BlFrameStats;
 import xiao.bu.channel.bl.BlUi;
 import xiao.bu.tv.jar.ChannelPlugin;
 
@@ -39,11 +46,16 @@ final class BoxDashPlayer extends FrameLayout {
     interface Completion { boolean advance(); }
     private final SimpleExoPlayer player;
     private final DefaultTrackSelector selector;
-    private final TextureView surface;
+    private View surface;
     private final ChannelPlugin.PlayerUi controls;
+    private final Runnable surfaceTimeout;
+    private final ChannelPlugin.PlaybackHost diagnostics;
+    private final String mediaUrl;
+    private final AtomicLong downloadedBytes = new AtomicLong();
     private final Set<Call> calls = Collections.newSetFromMap(new ConcurrentHashMap<Call, Boolean>());
+    private final BlFrameStats frames = new BlFrameStats();
     private boolean closed, wantPlaying = true;
-    private boolean rendered;
+    private boolean prepareStarted, rendered;
     private boolean revealControls, touchMoved;
     private float touchX, touchY;
     private String failure = "";
@@ -54,11 +66,14 @@ final class BoxDashPlayer extends FrameLayout {
                   Runnable routes, ChannelPlugin.NativePage page, Runnable playbackStarted, Completion playbackEnded,
                   Failure onFailure) {
         super(ui.context);
+        mediaUrl = url;
+        diagnostics = playbackHost(host);
         setBackgroundColor(0xff000000);
         setContentDescription("TVBox 播放器");
         setClickable(true);
         setFocusableInTouchMode(true);
-        surface = new TextureView(ui.context);
+        TextureView texture = new TextureView(ui.context);
+        surface = texture;
         addView(surface, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         DefaultLoadControl load = new DefaultLoadControl(new com.google.android.exoplayer2.upstream.DefaultAllocator(true, 64 * 1024),
                 2000, 10000, 500, 1000, 8 * 1024 * 1024, false);
@@ -67,7 +82,7 @@ final class BoxDashPlayer extends FrameLayout {
                 selector, load);
         player.setAudioAttributes(new com.google.android.exoplayer2.audio.AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA).setContentType(C.CONTENT_TYPE_MOVIE).build(), true);
-        player.setVideoTextureView(surface);
+        player.setVideoTextureView(texture);
         android.widget.TextView subtitles = ui.text("",22,0xffffffff);
         subtitles.setGravity(Gravity.CENTER);subtitles.setShadowLayer(ui.px(2),ui.px(1),ui.px(1),0xff000000);
         subtitles.setVisibility(GONE);
@@ -104,7 +119,19 @@ final class BoxDashPlayer extends FrameLayout {
             public void speed(float value) { player.setPlaybackParameters(new PlaybackParameters(value)); }
         });
         addView(controls.view(), new FrameLayout.LayoutParams(-1, -1));
+        DataSource.Factory transport = () -> new SharedSource(http, source, headers, calls, downloadedBytes);
+        DashMediaSource media = new DashMediaSource.Factory(transport).createMediaSource(Uri.parse(url));
+        surfaceTimeout = () -> checkSurface(onFailure);
         player.addVideoListener(new VideoListener() {
+            @Override public void onSurfaceSizeChanged(int w, int h) {
+                if (closed || prepareStarted || w <= 0 || h <= 0) return;
+                // Attach the TextureView output before the decoder starts. Some
+                // Android 7 decoders keep advancing audio after losing the first video surface.
+                prepareStarted = true;
+                removeCallbacks(surfaceTimeout);
+                player.prepare(media);
+            }
+
             @Override public void onVideoSizeChanged(int w, int h, int rotation, float ratio) {
                 width = Math.round(w * ratio);
                 height = h;
@@ -119,6 +146,7 @@ final class BoxDashPlayer extends FrameLayout {
         player.addListener(new Player.DefaultEventListener() {
             @Override public void onPlayerStateChanged(boolean ready, int state) {
                 if (closed) return;
+                if (!ready || state != Player.STATE_READY) frames.reset();
                 describeVideo();
                 if (ready && state == Player.STATE_READY) playbackStarted.run();
                 if (state == Player.STATE_ENDED && wantPlaying) {
@@ -139,9 +167,8 @@ final class BoxDashPlayer extends FrameLayout {
                 controls.show();
             }
         });
-        DataSource.Factory transport = () -> new SharedSource(http, source, headers, calls);
-        player.prepare(new DashMediaSource.Factory(transport).createMediaSource(Uri.parse(url)));
         player.setPlayWhenReady(true);
+        postDelayed(surfaceTimeout, 600L);
         if (showControlsOnStart) controls.show();
         requestFocus();
     }
@@ -238,16 +265,105 @@ final class BoxDashPlayer extends FrameLayout {
         if (rendered) surface.setContentDescription("视频画面");
     }
 
+    private void checkSurface(Failure onFailure) {
+        if (closed || prepareStarted) return;
+        if ((getWidth() == 0 || getHeight() == 0) && layoutInContainer()) {
+            postDelayed(surfaceTimeout, 300L);
+            return;
+        }
+        if (surface instanceof TextureView) {
+            player.clearVideoTextureView((TextureView) surface);
+            removeView(surface);
+            SurfaceView output = new SurfaceView(getContext());
+            output.setZOrderMediaOverlay(true);
+            surface = output;
+            addView(output, 0, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+            player.setVideoSurfaceView(output);
+            if (output.getWidth() == 0 || output.getHeight() == 0) layoutInContainer();
+            postDelayed(surfaceTimeout, 5000L);
+            return;
+        }
+        failure = "视频画面初始化超时，请返回选集重试";
+        if (onFailure != null) onFailure.failed(failure);
+        else controls.show();
+    }
+
+    private boolean layoutInContainer() {
+        if (!(getParent() instanceof View)) return false;
+        View parent = (View) getParent();
+        int w = parent.getWidth(), h = parent.getHeight();
+        if (w <= 0 || h <= 0) return false;
+        forceLayout();
+        measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY));
+        layout(0, 0, w, h);
+        invalidate();
+        return true;
+    }
+
+    private static ChannelPlugin.PlaybackHost playbackHost(ChannelPlugin.PlayerUiHost host) {
+        try {
+            return host instanceof ChannelPlugin.PlaybackHost ? (ChannelPlugin.PlaybackHost) host : null;
+        } catch (LinkageError olderHost) {
+            return null;
+        }
+    }
+
+    void reportPlayback() {
+        if (closed || diagnostics == null) return;
+        int state = player.getPlaybackState();
+        boolean playing = state == Player.STATE_READY && player.getPlayWhenReady();
+        Bundle report = new Bundle();
+        report.putString("plugin", "TVBox");
+        report.putString("engine", "DASH · ExoPlayer");
+        report.putString("mediaUrl", mediaUrl);
+        report.putString("state", !failure.isEmpty() ? "error"
+                : state == Player.STATE_ENDED ? "completed"
+                : state == Player.STATE_BUFFERING ? "buffering"
+                : state == Player.STATE_READY ? (playing ? "playing" : "paused") : "preparing");
+        Format video = player.getVideoFormat();
+        report.putInt("width", video != null && video.width > 0 ? video.width : width);
+        report.putInt("height", video != null && video.height > 0 ? video.height : height);
+        frames.sample(playing && rendered ? player.getVideoDecoderCounters() : null, SystemClock.elapsedRealtime());
+        report.putFloat("outputFps", frames.outputFps());
+        report.putInt("droppedFrames", frames.droppedFrames());
+        if (video != null) {
+            report.putFloat("sourceFps", video.frameRate);
+            report.putString("videoCodec", video.sampleMimeType);
+            report.putLong("videoBitrate", video.bitrate);
+        }
+        Format audio = player.getAudioFormat();
+        if (audio != null) {
+            report.putString("audioCodec", audio.sampleMimeType);
+            report.putLong("audioBitrate", audio.bitrate);
+            report.putInt("audioChannels", audio.channelCount);
+            report.putInt("audioSampleRate", audio.sampleRate);
+        }
+        report.putFloat("speed", player.getPlaybackParameters().speed);
+        report.putLong("downloadedBytes", downloadedBytes.get());
+        diagnostics.reportPlaybackDiagnostics(this, report);
+    }
+
     @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) { fitVideo(); }
 
     private void fitVideo() {
         if (surface == null || width <= 0 || height <= 0 || getWidth() <= 0 || getHeight() <= 0) return;
         float videoAspect = width / (float) height;
         float viewAspect = getWidth() / (float) getHeight();
-        android.graphics.Matrix transform = new android.graphics.Matrix();
-        transform.setScale(Math.min(1f, videoAspect / viewAspect), Math.min(1f, viewAspect / videoAspect),
-                getWidth() / 2f, getHeight() / 2f);
-        surface.setTransform(transform);
+        float scaleX = Math.min(1f, videoAspect / viewAspect);
+        float scaleY = Math.min(1f, viewAspect / videoAspect);
+        if (surface instanceof TextureView) {
+            android.graphics.Matrix transform = new android.graphics.Matrix();
+            transform.setScale(scaleX, scaleY, getWidth() / 2f, getHeight() / 2f);
+            ((TextureView) surface).setTransform(transform);
+        } else {
+            int fittedWidth = Math.max(1, Math.round(getWidth() * scaleX));
+            int fittedHeight = Math.max(1, Math.round(getHeight() * scaleY));
+            FrameLayout.LayoutParams layout = (FrameLayout.LayoutParams) surface.getLayoutParams();
+            if (layout.width != fittedWidth || layout.height != fittedHeight) {
+                surface.setLayoutParams(new FrameLayout.LayoutParams(fittedWidth, fittedHeight, Gravity.CENTER));
+            }
+        }
     }
 
     void setActive(boolean active) { if (!closed) player.setPlayWhenReady(active && wantPlaying); }
@@ -255,6 +371,8 @@ final class BoxDashPlayer extends FrameLayout {
     void close() {
         if (closed) return;
         closed = true;
+        removeCallbacks(surfaceTimeout);
+        if (diagnostics != null) diagnostics.reportPlaybackDiagnostics(null, null);
         controls.dispose();
         for (Call call : calls) call.cancel();
         player.release();
@@ -266,6 +384,7 @@ final class BoxDashPlayer extends FrameLayout {
         private final BoxSource source;
         private final JSONObject headers;
         private final Set<Call> calls;
+        private final AtomicLong downloadedBytes;
         private Call call;
         private Response response;
         private InputStream input;
@@ -273,12 +392,14 @@ final class BoxDashPlayer extends FrameLayout {
         private long remaining;
         private boolean opened;
 
-        SharedSource(BoxHttp http, BoxSource source, JSONObject headers, Set<Call> calls) {
+        SharedSource(BoxHttp http, BoxSource source, JSONObject headers, Set<Call> calls,
+                     AtomicLong downloadedBytes) {
             super(true);
             this.http = http;
             this.source = source;
             this.headers = headers;
             this.calls = calls;
+            this.downloadedBytes = downloadedBytes;
         }
 
         @Override public long open(DataSpec spec) throws IOException {
@@ -305,6 +426,7 @@ final class BoxDashPlayer extends FrameLayout {
                             count = 1;
                         }
                         skipped += count;
+                        downloadedBytes.addAndGet(count);
                     }
                 }
                 remaining = spec.length;
@@ -325,6 +447,7 @@ final class BoxDashPlayer extends FrameLayout {
             int count = input.read(buffer, offset, remaining < 0 ? length : (int) Math.min(length, remaining));
             if (count == -1) return C.RESULT_END_OF_INPUT;
             if (remaining > 0) remaining -= count;
+            downloadedBytes.addAndGet(count);
             bytesTransferred(count);
             return count;
         }
