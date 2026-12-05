@@ -74,6 +74,9 @@ with zipfile.ZipFile(jar,'w',compression=zipfile.ZIP_DEFLATED) as z:
         if f.is_file() and f.suffix!='.webp':entry('assets/'+f.relative_to(here/'assets').as_posix(),f.read_bytes())
     for name in ['NOTICE','LICENSE-newBV','LICENSE-ZXing','LICENSE-ExoPlayer','LICENSE-jFLAC']:
         if (here/name).exists():entry(name,(here/name).read_bytes())
-sha=hashlib.sha256(jar.read_bytes()).hexdigest();(dist/'bl.sha256').write_text(sha+'\n',encoding='ascii')
-(dist/'example.m3u').write_text('#EXTM3U\n#EXTINF:-1 group-title="视频",BL 哔哩哔哩\nhttps://raw.githubusercontent.com/buhanzhe/NativeWasmTv/master/plugins/bl/dist/bl.jar?sha256='+sha+'\n',encoding='utf-8')
+sha=hashlib.sha256(jar.read_bytes()).hexdigest()
+(dist/'bl.sha256').write_bytes((sha+'\n').encode('ascii'))
+url='https://raw.githubusercontent.com/buhanzhe/ntv-plugin/main/plugins/bl/dist/bl.jar'
+playlist='#EXTM3U\n#EXTINF:-1 group-title="视频",BL 哔哩哔哩\n'+url+'?sha256='+sha+'\n'
+(dist/'example.m3u').write_bytes(playlist.encode('utf-8'))
 print(f'Built {jar}: {jar.stat().st_size} bytes, API 14, SHA256 {sha}')
