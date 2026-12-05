@@ -26,9 +26,9 @@
         {
           "file": "tvbox.jar",
           "url": "https://github.com/buhanzhe/ntv-plugin/releases/download/v1.0.7/tvbox.jar",
-          "sha256": "4b0d0de6143e2fd50525bffd6090a7cd8612b08744b30ed5ab37982c1045f283",
-          "bytes": 3784388,
-          "version": "9",
+          "sha256": "f3d366ea6cacc74656d31101639a06fc47c63fa54e110adf4aa0fde3b9a068f6",
+          "bytes": 3784728,
+          "version": "10",
           "minSdk": 14,
           "abis": []
         }

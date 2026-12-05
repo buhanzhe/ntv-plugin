@@ -321,7 +321,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     private BoxHomePage homePage;
     private Dialog homeMenu;
     private FrameLayout stationPicker;
-    private Button homeSite, homeSearch, homeFavorites, homeHistory;
+    private Button homeSite, homeCategories, homeSearch, homeFavorites, homeHistory;
     private final Map<String, BoxSource.Site> knownSites = new HashMap<>();
     private BoxFavorites favorites;
     private BoxPlaybackHistory playbackHistory;
@@ -450,6 +450,8 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         LinearLayout.LayoutParams stationSize = new LinearLayout.LayoutParams(-2, ui.px(HEADER_ITEM_HEIGHT));
         stationSize.rightMargin = ui.px(20);
         header.addView(homeSite, stationSize);
+        homeCategories = homeHeaderAction(header, "分类", -1, () -> switchTab(Tab.CATEGORIES));
+        homeCategories.setVisibility(View.GONE);
         heading = ui.title("");
         heading.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.px(30));
         heading.setSingleLine(true);
@@ -471,6 +473,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         homeFavorites = homeHeaderAction(header, "收藏", 9, this::openFavorites);
         homeHistory = homeHeaderAction(header, "历史", -1, this::openPlaybackHistory);
         linkHomeHeader(homeSite);
+        linkHomeHeader(homeCategories);
         linkHomeHeader(homeSearch);
         linkHomeHeader(homeFavorites);
         linkHomeHeader(homeHistory);
@@ -1062,6 +1065,9 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         String stationName = shortSiteName(site.name);
         homeSite.setText(stationName.isEmpty() ? "站点" : stationName);
         homeSite.setVisibility(View.VISIBLE);
+        boolean musicCategories = MusicSearch.supports(site.api) && model.categories != null
+                && model.categories.length() > 0;
+        homeCategories.setVisibility(musicCategories ? View.VISIBLE : View.GONE);
         if (headerSite != site || headerCategories != model.categories || headerHome != home) {
             categoryButtons.removeAllViews();
             headerSite = site;
@@ -1074,7 +1080,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                 String id = item.optString("type_id"), name = item.optString("type_name", id);
                 addHeaderCategory(id, name, home, () -> listing(site, name, id, "", 1, true, true));
             }
-            for (int i = 20; model.categories != null && i < Math.min(120, model.categories.length()); i++) {
+            for (int i = 20; !musicCategories && model.categories != null && i < Math.min(120, model.categories.length()); i++) {
                 JSONObject item = model.categories.optJSONObject(i);
                 if (item == null || item.optString("type_id").isEmpty()) continue;
                 addHeaderCategory(null, "更多分类", home, () -> switchTab(Tab.CATEGORIES));
@@ -1228,7 +1234,8 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     }
 
     private Screen categoryScreen(SiteHome model) {
-        return new Screen(Tab.CATEGORIES, "影片分类", true, () -> {
+        String title = MusicSearch.supports(model.site.api) ? "音乐分类" : "影片分类";
+        return new Screen(Tab.CATEGORIES, title, true, () -> {
             List<Choice> values = new ArrayList<>();
             JSONArray categories = model.categories;
             for (int i = 0; categories != null && i < Math.min(120, categories.length()); i++) {
@@ -1238,7 +1245,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                 values.add(new Choice(name, () -> listing(model.site, name, id, "", 1, true)));
             }
             choices(body, values, 4, 58);
-            if (values.isEmpty()) message("站点没有提供影片分类");
+            if (values.isEmpty()) message("站点没有提供分类");
         });
     }
 
@@ -2879,6 +2886,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         }
         screen = next;
         homeSite.setVisibility(View.GONE);
+        homeCategories.setVisibility(View.GONE);
         homeSearch.setVisibility(home || next.tab == Tab.SITES ? View.VISIBLE : View.GONE);
         homeFavorites.setVisibility(home ? View.VISIBLE : View.GONE);
         homeHistory.setVisibility(home ? View.VISIBLE : View.GONE);
