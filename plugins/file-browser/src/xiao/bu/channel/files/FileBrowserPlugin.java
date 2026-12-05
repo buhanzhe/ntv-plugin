@@ -26,9 +26,8 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
     private Button accessButton;
     private Button[] discoveryTabs;
     private GridView devices;
-    private int nextSelection,playingSelection;
-    private final int[] homeSelection=new int[2];
-    private final ArrayDeque<Integer> selections=new ArrayDeque<>();
+    private int playingSelection;
+    private final BrowserEntry[] homeSelection = new BrowserEntry[2];
     private LanScanner scanner;
     private TextView status, path;
     private GridView list;
@@ -125,7 +124,9 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
             }
         });
         list.setOnItemClickListener((parent, view, position, id) -> {
+            if (disposed || !libraryShell.isShown() || position < 0 || position >= entries.size()) return;
             BrowserEntry entry = entries.get(position);
+            if (view instanceof FileUi.Card && !((FileUi.Card) view).isBoundTo(entry)) return;
             if (entry.directory) navigate(entry, true);
             else if (entry.type == BrowserEntry.Type.IMAGE) openPicture(entry);
             else if (entry.kind == 2) playSmb(entry);
@@ -166,7 +167,10 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
     }
     private void home() {
         cancelPermission();
-        stack.clear();selections.clear(); current = null;nextSelection=homeSelection[storageTab]; path.setText(storageTab==0?"资料库  /  本机存储":"设备  /  U 盘与移动硬盘");
+        stack.clear();
+        current = null;
+        updateLibraryTabs();
+        path.setText(storageTab == 0 ? "资料库  /  本机存储" : "设备  /  U 盘与移动硬盘");
         final int selectedTab=storageTab;
         load(() -> {
             LinkedHashSet<String> roots = new LinkedHashSet<>();
@@ -188,15 +192,32 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
             }
             List<BrowserEntry> result = new ArrayList<>();if(Build.VERSION.SDK_INT>=21)result.addAll(ModernStorage.savedTrees(context,1));
             LinkedHashSet<String> seen=new LinkedHashSet<>();
+            String primaryPath = primary.getCanonicalPath();
+            boolean primaryEmulated = Environment.isExternalStorageEmulated();
             for (String value : roots) {File mount=new File(value);String canonical=mount.getCanonicalPath();
-                if(canonical.equals(primary.getCanonicalPath())||!seen.add(canonical)||!mount.canRead())continue;
+                if (canonical.equals(primaryPath) || !seen.add(canonical) || !mount.canRead()) continue;
+                if (primaryEmulated && (primaryAlias(value) || primaryAlias(canonical))) continue;
                 File[] children=mount.listFiles();if(children==null||children.length==0)continue;
                 result.add(new BrowserEntry("外接存储 · " + mount.getName(),value,true,0));}
             return result;
-        });
+        }, homeSelection[selectedTab]);
+    }
+    private static boolean primaryAlias(String path) {
+        return path.equals("/sdcard") || path.equals("/mnt/sdcard") || path.equals("/storage/sdcard0")
+                || path.equals("/storage/self/primary") || path.startsWith("/storage/emulated/")
+                || path.startsWith("/mnt/shell/emulated/");
     }
     private void navigate(BrowserEntry folder, boolean push) {
-        if(push){if(current!=null){stack.push(current);selections.push(Math.max(0,list.getSelectedItemPosition()));}else homeSelection[storageTab]=Math.max(0,list.getSelectedItemPosition());}
+        BrowserEntry restore = null;
+        if (push) {
+            if (current != null) stack.push(current);
+            else homeSelection[storageTab] = folder;
+        } else if (folder != current) {
+            restore = current;
+        } else {
+            int selected = list.getSelectedItemPosition();
+            if (selected >= 0 && selected < entries.size()) restore = entries.get(selected);
+        }
         current = folder; path.setText("资料库  /  "+folder.name+"  ·  "+folder.location);
         if (folder.kind == 0 && !ensureStoragePermission()) return;
         final SmbSession session = smb;
@@ -209,7 +230,7 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
             for (File file : files) if (file.isDirectory() || BrowserEntry.previewable(BrowserEntry.classify(file.getName(), null)))
                 result.add(new BrowserEntry(file.getName(), file.getAbsolutePath(), file.isDirectory(), 0));
             return result;
-        });
+        }, restore);
     }
     private boolean ensureStoragePermission() {
         if(Build.VERSION.SDK_INT<23||ModernStorage.canReadSharedStorage(context))return true;
@@ -277,8 +298,10 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
         host.chooseDirectory(files->{
             if(disposed)return;
             if(files==null||files.length==0){status.setText("未添加文件夹，可稍后重试");if(accessButton!=null)accessButton.requestFocus();return;}
-            final Uri tree=files[0];stack.clear();selections.clear();current=new BrowserEntry("授权目录",tree.toString(),true,1);path.setText("资料库 / 已授权目录");
-            load(()->{ModernStorage.saveTree(context,tree,tab);return ModernStorage.documents(context,tree);});
+            final Uri tree=files[0];stack.clear();current=new BrowserEntry("授权目录",tree.toString(),true,1);path.setText("资料库 / 已授权目录");
+            homeSelection[tab] = current;
+            updateLibraryTabs();
+            load(()->{ModernStorage.saveTree(context,tree,tab);return ModernStorage.documents(context,tree);}, null);
         });
     }
     private void showAccess(final boolean network){
@@ -308,18 +331,41 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
         if(form!=null)form.requestFocus();else if(discovery!=null)devices.requestFocus();else if(accessButton!=null)accessButton.requestFocus();else list.requestFocus();
     }
 
-    private void load(Task task) {
+    private int libraryTab() {
+        return current != null && current.kind == 2 ? 2 : storageTab;
+    }
+
+    private void updateLibraryTabs() {
+        int active = libraryTab();
+        for (int i = 0; i < browserTabs.length; i++) FileUi.button(browserTabs[i], i == active);
+    }
+
+    private void focusLibrary() {
+        if (disposed || !libraryShell.isShown()) return;
+        if (list.getCount() == 0 || !list.requestFocus()) browserTabs[libraryTab()].requestFocus();
+        queueVisiblePreviews();
+    }
+
+    private void load(Task task, BrowserEntry restore) {
         thumbnails.cancel();
         thumbnails.clear();
-        int token = ++generation;final int restore=nextSelection;nextSelection=0;final boolean preserveOrder=current==null&&storageTab==0; entries.clear(); changed(); status.setText("正在读取…");
+        int token = ++generation;final boolean preserveOrder=current==null&&storageTab==0; entries.clear(); changed(); status.setText("正在读取…");
         if (pending != null) pending.cancel(true); worker.purge();
         pending = worker.submit(() -> {
             try {
                 List<BrowserEntry> result = task.run(); if(!preserveOrder)Collections.sort(result);
                 main.post(() -> { if (!disposed && token == generation) {
                     entries.addAll(result); changed(); status.setText(result.isEmpty() ? (current==null&&storageTab==1?"尚未发现外接存储 · 插入设备后点击刷新":"此目录没有图片、视频或子文件夹") : result.size() + " 项 · 方向键选择，确定打开");
-                    list.requestFocus();list.setSelection(Math.min(restore,Math.max(0,result.size()-1)));
-                    if(result.isEmpty()&&accessButton!=null)accessButton.requestFocus();
+                    int position = 0;
+                    if (restore != null) for (int i = 0; i < result.size(); i++) {
+                        BrowserEntry entry = result.get(i);
+                        if (entry.kind == restore.kind && entry.location.equals(restore.location)) {
+                            position = i;
+                            break;
+                        }
+                    }
+                    if (!result.isEmpty()) list.setSelection(position);
+                    focusLibrary();
                 }});
             } catch (Exception | LinkageError error) { main.post(() -> { if (!disposed && token == generation){
                 status.setText(current!=null&&current.kind==2?"SMB 目录读取失败，请检查连接、账号和共享权限后重试":"目录不可读，请选择文件夹重新添加，或检查设备是否已挂载");if(current!=null&&current.kind!=2)showAccess(false);else if(accessButton!=null)accessButton.requestFocus();} }); }
@@ -337,7 +383,7 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
         page.setPadding(dp(12),0,0,0);page.addView(label("网络共享",25));
         TextView progress = label("正在扫描当前局域网…", 11);progress.setTag("scan-status"); page.addView(progress);
         LinearLayout actions = new LinearLayout(context);
-        button(actions, "手动连接", () -> { closeDiscovery(); connectForm(null, false); });
+        Button manual = button(actions, "手动连接", () -> { closeDiscovery(); connectForm(null, false); });
         button(actions, "重新扫描", () -> discover());
         button(actions, "返回", () -> closeDiscovery()); page.addView(actions);
         ArrayList<String> hosts = new ArrayList<>();
@@ -354,7 +400,7 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
         });
         page.addView(devices, new LinearLayout.LayoutParams(-1, 0, 1));
         page.addView(label("选择设备即可尝试免密访问  ·  也支持手动连接", 11));
-        FileUi.Surface surface=new FileUi.Surface(context);discoveryShell=surface;surface.addView(withSidebar(page,2,false));libraryShell.setVisibility(View.GONE);root.addView(surface,new FrameLayout.LayoutParams(-1,-1));devices.requestFocus();
+        FileUi.Surface surface=new FileUi.Surface(context);discoveryShell=surface;surface.addView(withSidebar(page,2,false));libraryShell.setVisibility(View.GONE);root.addView(surface,new FrameLayout.LayoutParams(-1,-1));manual.requestFocus();
         scanner = new LanScanner(Build.VERSION.SDK_INT<=15?8:16); scanner.start(new LanScanner.Listener() {
             public void found(String address) { main.post(() -> {
                 if (disposed || discovery != page || hosts.contains(address)) return;
@@ -371,7 +417,7 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
     }
     private void closeDiscovery() {
         if (scanner != null) { scanner.close(); scanner = null; }
-        if (discovery != null) { root.removeView(discoveryShell);discoveryShell=null; discovery = null;devices=null;libraryShell.setVisibility(View.VISIBLE); list.requestFocus(); }
+        if (discovery != null) { root.removeView(discoveryShell);discoveryShell=null; discovery = null;devices=null;libraryShell.setVisibility(View.VISIBLE); focusLibrary(); }
     }
     private void connectForm(String initialAddress, boolean automatic) {
         thumbnails.cancel();
@@ -406,7 +452,8 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
                         prefs.edit().putString("address", url).putString("user", username).putString("domain", realm).apply();
                         password.setText(""); closeForm(); stack.clear();
                         current = new BrowserEntry("SMB", next.root, true, 2); path.setText(next.root);
-                        entries.clear(); entries.addAll(result); changed(); list.setSelection(0); list.requestFocus();
+                        updateLibraryTabs();
+                        entries.clear(); entries.addAll(result); changed(); list.setSelection(0); focusLibrary();
                         status.setText(result.isEmpty() ? "此目录没有图片、视频或子文件夹" : result.size() + " 项 · 确定打开，返回上一级");
                     });
                 } catch (Exception | LinkageError error) {
@@ -549,7 +596,7 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
         if(accessShell!=null){boolean network=accessNetwork;cancelPermission();closeAccess();if(!network)home();return true;}
         if (discovery != null) { closeDiscovery(); return true; }
         if (form != null) { generation++; if (pending != null) pending.cancel(true); closeForm(); return true; }
-        if (!stack.isEmpty()) { nextSelection=selections.isEmpty()?0:selections.pop();navigate(stack.pop(), false); return true; }
+        if (!stack.isEmpty()) { navigate(stack.pop(), false); return true; }
         if (current != null) { home(); return true; }
         return false;
     }
@@ -572,7 +619,7 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
     private TextView label(String text, int size) { TextView view = new TextView(context); view.setText(text); view.setTextSize(size);view.setTextColor(size<=11?FileUi.MUTED:FileUi.INK);view.setTypeface(android.graphics.Typeface.create("sans-serif",size>=22?android.graphics.Typeface.BOLD:android.graphics.Typeface.NORMAL)); view.setPadding(0, dp(3), 0, dp(3)); return view; }
     private Button button(LinearLayout parent, String title, Runnable action) { Button button = new Button(context); button.setText(title);FileUi.button(button,false); button.setOnClickListener(v -> action.run());LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(parent.getOrientation()==LinearLayout.VERTICAL?-1:-2,dp(32));params.rightMargin=dp(6);params.bottomMargin=dp(5);parent.addView(button,params); return button; }
     private GridView grid(){GridView grid=new GridView(context);grid.setNumColumns(GridView.AUTO_FIT);grid.setColumnWidth(dp(120));grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);grid.setHorizontalSpacing(dp(8));grid.setVerticalSpacing(dp(6));grid.setPadding(0,dp(2),0,dp(2));grid.setClipToPadding(false);grid.setCacheColorHint(Color.TRANSPARENT);grid.setSelector(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
-        grid.setOnKeyListener((v,key,event)->{if(event.getAction()==KeyEvent.ACTION_DOWN&&key==KeyEvent.KEYCODE_DPAD_LEFT){int columns=Math.max(1,grid.getNumColumns());if(Math.max(0,grid.getSelectedItemPosition())%columns==0){Button[] targets=discovery!=null?discoveryTabs:browserTabs;Button target=targets[discovery!=null?2:storageTab];target.requestFocus();return true;}}return false;});
+        grid.setOnKeyListener((v,key,event)->{if(event.getAction()==KeyEvent.ACTION_DOWN&&key==KeyEvent.KEYCODE_DPAD_LEFT){int columns=Math.max(1,grid.getNumColumns());if(Math.max(0,grid.getSelectedItemPosition())%columns==0){Button[] targets=discovery!=null?discoveryTabs:browserTabs;Button target=targets[discovery!=null?2:libraryTab()];return target.requestFocus();}}return false;});
         grid.setOnFocusChangeListener((v,focused)->{for(int i=0;i<grid.getChildCount();i++)grid.getChildAt(i).invalidate();});return grid;}
     private View tabs(int active,boolean remember){
         LinearLayout strip=column();strip.setPadding(dp(9),dp(12),dp(9),dp(10));strip.setBackgroundDrawable(FileUi.plate(0x885575a2,0x553f597e,dp(18),0x8891b8e8));
@@ -582,7 +629,7 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
             tab.setCompoundDrawables(FileUi.sidebarIcon(context, i == 2 ? 2 : 1, 21, 20), null, null, null);
             tab.setCompoundDrawablePadding(dp(6));tab.setGravity(Gravity.CENTER_VERTICAL|Gravity.LEFT);LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,dp(35));params.bottomMargin=dp(5);strip.addView(tab,params);choices[i]=tab;
             tab.setOnKeyListener((v,key,event)->{if(event.getAction()==KeyEvent.ACTION_DOWN&&key==KeyEvent.KEYCODE_DPAD_RIGHT){GridView grid=discovery!=null?devices:list;if(grid!=null&&grid.getCount()>0){grid.requestFocus();grid.setSelection(Math.max(0,grid.getSelectedItemPosition()));return true;}}return false;});
-            tab.setOnClickListener(v->{if(form!=null)closeForm();if(target==2){discover();return;}closeDiscovery();storageTab=target;for(int j=0;j<3;j++)FileUi.button(browserTabs[j],j==target);home();});}
+            tab.setOnClickListener(v->{if(form!=null)closeForm();if(target==2){discover();return;}closeDiscovery();storageTab=target;home();});}
         strip.addView(new View(context),new LinearLayout.LayoutParams(1,0,1));if(Build.VERSION.SDK_INT>=21){button(strip,"添加文件夹",()->{closeDiscovery();chooseTree();});if(remember)accessButton=(Button)strip.getChildAt(strip.getChildCount()-1);}button(strip,"刷新",()->{if(discovery!=null)discover();else if(current==null)home();else navigate(current,false);});strip.addView(label("方向键选择\n确定打开\n返回上一级",10));if(remember)browserTabs=choices;else discoveryTabs=choices;return strip;
     }
     private View withSidebar(LinearLayout content,int active,boolean remember){LinearLayout shell=new LinearLayout(context);shell.setPadding(dp(12),dp(12),dp(12),dp(10));int width=Math.min(dp(166),Math.max(dp(112),context.getResources().getDisplayMetrics().widthPixels/5));shell.addView(tabs(active,remember),new LinearLayout.LayoutParams(width,-1));shell.addView(content,new LinearLayout.LayoutParams(0,-1,1));return shell;}

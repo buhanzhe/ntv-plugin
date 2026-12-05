@@ -118,6 +118,7 @@ final class FileUi {
         Card(Context c){super(c);density=getResources().getDisplayMetrics().density;text.setTypeface(FONT);}
         void bind(String title,String detail,int kind){setEntry(null);labels(title,detail,kind);}
         void bind(BrowserEntry item,String detail,int kind){setEntry(item);labels(item.name,detail,kind);}
+        boolean isBoundTo(BrowserEntry item) { return entry == item; }
         private void setEntry(BrowserEntry item){
             if(entry==item)return;
             entry=item;thumbnail=null;previewShader=null;invalidate();

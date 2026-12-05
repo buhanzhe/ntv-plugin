@@ -10,9 +10,9 @@
         {
           "file": "file-browser.jar",
           "url": "https://github.com/buhanzhe/ntv-plugin/releases/download/v1.0.7/file-browser.jar",
-          "sha256": "0895df4fbc2f8e7500bf71946a807a0487cde282f8312aabacd34167a8d692b1",
-          "bytes": 393454,
-          "version": "8",
+          "sha256": "3efda8982647415f8a67e3adfa95139e9d2634bf4383f318972d28c0e021b14d",
+          "bytes": 393740,
+          "version": "9",
           "minSdk": 14,
           "abis": []
         }

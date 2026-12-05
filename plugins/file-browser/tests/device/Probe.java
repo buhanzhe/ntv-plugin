@@ -115,6 +115,89 @@ public class Probe extends Instrumentation {
         check(true,name+" foreground resume");
     }
     void back(){ui(()->{if(!((ChannelPlugin.NativePage)plugin).onBack())throw new AssertionError("Back unhandled");});}
+    void remoteKey(int code) {
+        ui(() -> {
+            long down = SystemClock.uptimeMillis();
+            root.dispatchKeyEvent(new KeyEvent(down, down, KeyEvent.ACTION_DOWN, code, 0));
+            root.dispatchKeyEvent(new KeyEvent(down, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, code, 0));
+        });
+        waitForIdleSync();
+    }
+    boolean buttonFocused(String name) {
+        View focused = root.findFocus();
+        return focused instanceof Button && name.contentEquals(((Button) focused).getText());
+    }
+    void browseNavigation(String mode) throws Exception {
+        setInTouchMode(false);
+        GridView grid = list();
+        waitFor("library grid ready", () -> grid.getChildCount() > 0 && root.hasWindowFocus());
+        if ("stale-click".equals(mode)) {
+            ui(() -> {
+                View oldCard = grid.getChildAt(0);
+                button(root, "外接存储").performClick();
+                grid.performItemClick(oldCard, 0, 0);
+            });
+            loaded();
+            check(field(plugin, "current") == null, "A late click from local storage cannot open a folder after switching tabs");
+            return;
+        }
+
+        ui(() -> { grid.requestFocus(); grid.setSelection(0); });
+        remoteKey(KeyEvent.KEYCODE_DPAD_LEFT);
+        check(buttonFocused("本机"), "Left moves from the library grid to the active tab");
+        remoteKey(KeyEvent.KEYCODE_DPAD_DOWN);
+        check(buttonFocused("外接存储"), "Down moves to the external storage tab");
+        remoteKey(KeyEvent.KEYCODE_DPAD_CENTER);
+        loaded();
+        check(Integer.valueOf(1).equals(field(plugin, "storageTab")), "OK switches to external storage");
+        if (Environment.isExternalStorageEmulated()) {
+            for (int i = 0; i < grid.getCount(); i++) {
+                String path = String.valueOf(field(grid.getAdapter().getItem(i), "location"));
+                check(!"/storage/sdcard0".equals(path) && !"/mnt/sdcard".equals(path),
+                        "External storage excludes the built-in storage alias");
+            }
+        }
+        if (grid.hasFocus()) remoteKey(KeyEvent.KEYCODE_DPAD_LEFT);
+        check(buttonFocused("外接存储"), "External storage keeps its tab reachable");
+        remoteKey(KeyEvent.KEYCODE_DPAD_DOWN);
+        check(buttonFocused("SMB"), "Down moves to the SMB tab");
+        remoteKey(KeyEvent.KEYCODE_DPAD_CENTER);
+        waitFor("SMB discovery", () -> field(plugin, "discovery") != null);
+        check(buttonFocused("手动连接"), "SMB starts with a usable focus target before scan results arrive");
+        remoteKey(KeyEvent.KEYCODE_BACK);
+        check(field(plugin, "discovery") == null, "Back closes SMB discovery");
+        if (grid.hasFocus()) remoteKey(KeyEvent.KEYCODE_DPAD_LEFT);
+        remoteKey(KeyEvent.KEYCODE_DPAD_UP);
+        check(buttonFocused("本机"), "Can return from SMB to local storage by remote");
+        remoteKey(KeyEvent.KEYCODE_DPAD_CENTER);
+        loaded();
+        check(Integer.valueOf(0).equals(field(plugin, "storageTab")), "OK returns to local storage");
+
+        File parent = new File(activity.getExternalFilesDir(null), "navigation-fixture-" + SystemClock.elapsedRealtime());
+        File child = new File(parent, "child");
+        if (!child.mkdirs() && !child.isDirectory()) throw new IOException("Cannot create navigation fixture");
+        Class<?> type = loader.loadClass("xiao.bu.channel.files.BrowserEntry");
+        Constructor<?> constructor = type.getDeclaredConstructor(String.class, String.class, boolean.class, int.class);
+        constructor.setAccessible(true);
+        Object folder = constructor.newInstance("navigation-fixture", parent.getAbsolutePath(), true, 0);
+        Method navigate = plugin.getClass().getDeclaredMethod("navigate", type, boolean.class);
+        navigate.setAccessible(true);
+        ui(() -> {
+            try { navigate.invoke(plugin, folder, true); }
+            catch (Exception error) { throw new AssertionError(error); }
+        });
+        loaded();
+        waitFor("folder card ready", () -> grid.hasFocus() && grid.getChildCount() == 1);
+        remoteKey(KeyEvent.KEYCODE_DPAD_CENTER);
+        waitFor("entered the child folder", () -> String.valueOf(field(plugin, "current")).endsWith("child"));
+        loaded();
+        if (!new File(parent, "a-new-folder").mkdir()) throw new IOException("Cannot add a sibling to the test directory");
+        remoteKey(KeyEvent.KEYCODE_BACK);
+        loaded();
+        waitFor("parent restores the selected child", () -> grid.hasFocus()
+                && String.valueOf(grid.getSelectedItem()).endsWith("  child"));
+        check(true, "OK enters a folder and Back restores the original card after the directory order changes");
+    }
     void performance()throws Exception {
         File directory=new File(activity.getExternalFilesDir(null),"subfolder");directory.mkdirs();
         for(int i=0;i<600;i++)new File(directory,String.format(java.util.Locale.US,"clip-%03d.mp4",i)).createNewFile();
@@ -151,6 +234,7 @@ public class Probe extends Instrumentation {
                 public void chooseDirectory(android.webkit.ValueCallback<Uri[]> callback){callback.onReceiveValue(null);}
             });activity.setContentView(root);watchVideoCreation();}catch(Exception e){throw new RuntimeException(e);}});
             check(Build.VERSION.SDK_INT>=14,"Android "+Build.VERSION.RELEASE+" / API "+Build.VERSION.SDK_INT);loaded();
+            if (args.containsKey("navigation")) { browseNavigation(args.getString("navigation")); result = Activity.RESULT_OK; return; }
             if(Boolean.parseBoolean(args.getString("previews"))){previews();result=Activity.RESULT_OK;return;}
             if(Boolean.parseBoolean(args.getString("screenshots"))){
                 log("CAPTURE browser");Thread.sleep(2000);
