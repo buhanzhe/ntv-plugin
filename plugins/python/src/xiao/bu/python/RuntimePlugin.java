@@ -12,6 +12,8 @@ import org.json.JSONObject;
 import xiao.bu.tv.jar.PythonPlugin;
 
 public final class RuntimePlugin implements PythonPlugin {
+    private static final long MAX_RUNTIME_BYTES = 96L * 1024 * 1024;
+
     public void initialize(Context context, File archive) throws Exception {
         File directory = new File(context.getFilesDir(), "python-runtime/" + archive.getName());
         File stamp = new File(directory, ".extracted");
@@ -43,17 +45,24 @@ public final class RuntimePlugin implements PythonPlugin {
                 String path = target.getCanonicalPath();
                 if (!path.startsWith(root + File.separator) || path.equals(root + File.separator + stamp.getName()))
                     throw new IOException("Python 插件条目路径无效");
+                long size = entry.getSize();
+                if (size < 0L || size > MAX_RUNTIME_BYTES - expanded)
+                    throw new IOException("Python 插件解压内容过大");
+                expanded += size;
                 File parent = target.getParentFile();
-                if (!parent.isDirectory() && !parent.mkdirs()) throw new IOException("无法准备 Python 文件");
+                if (!parent.isDirectory() && !parent.mkdirs() && !parent.isDirectory())
+                    throw new IOException("无法准备 Python 文件");
                 File temp = File.createTempFile("python-", ".tmp", parent);
                 try {
                     try (InputStream input = zip.getInputStream(entry); FileOutputStream out = new FileOutputStream(temp)) {
+                        long remaining = size;
                         int count;
                         while ((count = input.read(buffer)) != -1) {
-                            expanded += count;
-                            if (expanded > 96L * 1024 * 1024) throw new IOException("Python 插件解压内容过大");
+                            if (count > remaining) throw new IOException("Python 插件条目长度不符");
                             out.write(buffer, 0, count);
+                            remaining -= count;
                         }
+                        if (remaining != 0L) throw new IOException("Python 插件条目长度不符");
                     }
                     if (!temp.setReadOnly() || !temp.renameTo(target)) throw new IOException("无法保存 Python 文件");
                 } finally {
