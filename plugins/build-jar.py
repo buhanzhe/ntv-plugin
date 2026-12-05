@@ -150,7 +150,7 @@ def build(args):
     output = ROOT / ".codex-tmp" / args.plugin / ("build-arm32" if arm32 else "build")
     output.mkdir(parents=True, exist_ok=True)
     is_python = args.plugin == "python"
-    info = (dict(api=1, version=3, minSdk=14 if arm32 else 24, entry="xiao.bu.python.RuntimePlugin",
+    info = (dict(api=1, version=4, minSdk=14 if arm32 else 24, entry="xiao.bu.python.RuntimePlugin",
                  abis=[args.abi], pythonVersion="3.11.17" if arm32 else PYTHON_VERSION)
             if is_python else dict(api=1, version=8, minSdk=14, entry="xiao.bu.channel.tvbox.TvBoxPlugin",
                                    native=True, hostCapability="VodHost", blockHostChannelClick=True))
