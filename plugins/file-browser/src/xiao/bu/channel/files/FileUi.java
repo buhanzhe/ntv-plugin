@@ -105,36 +105,66 @@ final class FileUi {
     }
 
     static final class Card extends View {
-        private final Paint p=new Paint(3);private final TextPaint text=new TextPaint(3);private final RectF r=new RectF();private final Rect iconRect=new Rect();
+        private final Paint p=new Paint(3);private final TextPaint text=new TextPaint(3);
+        private final RectF r=new RectF(),previewRect=new RectF();private final Rect iconRect=new Rect();
+        private final Matrix previewMatrix=new Matrix();
+        private LinearGradient placeholder;
+        private BitmapShader previewShader;
+        private Bitmap thumbnail;
+        private BrowserEntry entry;
+        private final Path videoMark=new Path();
+        private Drawable icon=FileIcons.icon(0);
         private String title="",detail="",shortTitle="",shortDetail="";private int kind;private final float density;
-        private Bitmap icon;
         Card(Context c){super(c);density=getResources().getDisplayMetrics().density;text.setTypeface(FONT);}
-        void bind(String title, String detail, int kind) {
-            if (this.title.equals(title) && this.detail.equals(detail) && this.kind == kind) return;
-            this.title = title;
-            this.detail = detail;
-            this.kind = kind;
-            setContentDescription(title + "，" + detail);
-            fit();
-            invalidate();
+        void bind(String title,String detail,int kind){setEntry(null);labels(title,detail,kind);}
+        void bind(BrowserEntry item,String detail,int kind){setEntry(item);labels(item.name,detail,kind);}
+        private void setEntry(BrowserEntry item){
+            if(entry==item)return;
+            entry=item;thumbnail=null;previewShader=null;invalidate();
         }
-        private void fit() {
-            if (getWidth() <= 0) return;
-            float width = Math.max(1, getWidth() - 16 * density);
-            text.setTextSize(14 * density);
-            shortTitle = TextUtils.ellipsize(title, text, width, TextUtils.TruncateAt.END).toString();
-            text.setTextSize(10 * density);
-            shortDetail = TextUtils.ellipsize(detail, text, width, TextUtils.TruncateAt.END).toString();
-
-            Rect source = bounds[kind];
-            int maxWidth = dp(getContext(), kind == 0 ? 108 : kind == 3 ? 150 : 84);
-            float scale = Math.min(Math.min(width, maxWidth) / source.width(),
-                    dp(getContext(), 82) / (float) source.height());
-            int iconWidth = Math.max(1, Math.round(source.width() * scale));
-            int iconHeight = Math.max(1, Math.round(source.height() * scale));
-            int left = dp(getContext(), 8), bottom = dp(getContext(), 90);
-            iconRect.set(left, bottom - iconHeight, left + iconWidth, bottom);
-            icon = glyph(kind, iconWidth, iconHeight, true);
+        private void labels(String title,String detail,int kind){
+            if(this.title.equals(title)&&this.detail.equals(detail)&&this.kind==kind)return;
+            this.title=title;this.detail=detail;
+            if(this.kind!=kind){this.kind=kind;icon=FileIcons.icon(kind);}
+            setContentDescription(title+"，"+detail);fit();invalidate();
+        }
+        void setThumbnail(BrowserEntry item,Bitmap bitmap){
+            if(entry!=item||thumbnail==bitmap)return;
+            thumbnail=bitmap;previewShader=bitmap==null?null:new BitmapShader(bitmap,Shader.TileMode.CLAMP,Shader.TileMode.CLAMP);
+            layoutPreview();invalidate();
+        }
+        private float previewWidth(int width){return Math.min(Math.max(1,width-16*density),144*density);}
+        @Override protected void onMeasure(int widthSpec,int heightSpec){
+            int width=resolveSize(dp(getContext(),120),widthSpec);
+            int height=(int)Math.ceil(previewWidth(width)*9/16+52*density);
+            setMeasuredDimension(width,resolveSize(height,heightSpec));
+        }
+        private void fit(){
+            float width=Math.max(1,getWidth()-16*density);
+            text.setTextSize(14*density);shortTitle=TextUtils.ellipsize(title,text,width,TextUtils.TruncateAt.END).toString();
+            text.setTextSize(10*density);shortDetail=TextUtils.ellipsize(detail,text,width,TextUtils.TruncateAt.END).toString();
+            float tw=previewWidth(getWidth()),th=tw*9/16;
+            previewRect.set(8*density,8*density,8*density+tw,8*density+th);
+            placeholder=new LinearGradient(0,previewRect.top,0,previewRect.bottom,
+                    0x7a4e759e,0x45374d70,Shader.TileMode.CLAMP);
+            float aspect=FileIcons.aspect(kind);
+            float ih=Math.min(th*.72f,tw*.72f/aspect),iw=ih*aspect;
+            int left=Math.round(previewRect.centerX()-iw/2);
+            int top=Math.round(previewRect.centerY()-ih/2);
+            iconRect.set(left,top,left+Math.round(iw),top+Math.round(ih));
+            icon.setBounds(iconRect);
+            float x=previewRect.right-15*density,y=previewRect.bottom-14*density;
+            videoMark.reset();videoMark.moveTo(x-3*density,y-4*density);
+            videoMark.lineTo(x+4*density,y);videoMark.lineTo(x-3*density,y+4*density);videoMark.close();
+            layoutPreview();
+        }
+        private void layoutPreview(){
+            if(previewShader==null)return;
+            float scale=Math.max(previewRect.width()/thumbnail.getWidth(),previewRect.height()/thumbnail.getHeight());
+            previewMatrix.setScale(scale,scale);
+            previewMatrix.postTranslate(previewRect.centerX()-thumbnail.getWidth()*scale/2,
+                    previewRect.centerY()-thumbnail.getHeight()*scale/2);
+            previewShader.setLocalMatrix(previewMatrix);
         }
         protected void onSizeChanged(int w,int h,int ow,int oh){fit();}
         protected void drawableStateChanged(){super.drawableStateChanged();invalidate();}
@@ -142,8 +172,17 @@ final class FileUi {
         protected void onDraw(Canvas c){
             boolean focus=isPressed()||(isSelected()&&getParent() instanceof View&&((View)getParent()).hasFocus());
             if(focus){p.setColor(0x55466d9e);p.setStyle(Paint.Style.FILL);r.set(density,density,getWidth()-density,getHeight()-density);c.drawRoundRect(r,12*density,12*density,p);p.setColor(0xffd8f3ff);p.setStrokeWidth(1.5f*density);p.setStyle(Paint.Style.STROKE);c.drawRoundRect(r,12*density,12*density,p);p.setStyle(Paint.Style.FILL);}
-            if (icon != null) c.drawBitmap(icon, null, iconRect, p);
-            text.setColor(INK);text.setTextSize(14*density);c.drawText(shortTitle,8*density,112*density,text);text.setColor(MUTED);text.setTextSize(10*density);c.drawText(shortDetail,8*density,130*density,text);
+            p.setColor(Color.WHITE);p.setShader(previewShader==null?placeholder:previewShader);
+            c.drawRoundRect(previewRect,8*density,8*density,p);p.setShader(null);
+            if(previewShader==null)icon.draw(c);
+            p.setColor(0x88d7eaff);p.setStrokeWidth(density);p.setStyle(Paint.Style.STROKE);
+            c.drawRoundRect(previewRect,8*density,8*density,p);p.setStyle(Paint.Style.FILL);
+            if(previewShader!=null&&kind==3){
+                p.setColor(0xd51b2a3f);c.drawCircle(previewRect.right-15*density,previewRect.bottom-14*density,9*density,p);
+                p.setColor(INK);c.drawPath(videoMark,p);
+            }
+            text.setColor(INK);text.setTextSize(14*density);c.drawText(shortTitle,previewRect.left,previewRect.bottom+18*density,text);
+            text.setColor(MUTED);text.setTextSize(10*density);c.drawText(shortDetail,previewRect.left,previewRect.bottom+34*density,text);
         }
     }
 }

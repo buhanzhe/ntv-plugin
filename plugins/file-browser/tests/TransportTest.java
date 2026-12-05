@@ -60,7 +60,11 @@ public final class TransportTest {
         }
         try { request(url, "GET", null); throw new AssertionError("port still open"); } catch (ConnectException expected) {}
         check(closed.get() == 11, "all source handles closed: " + closed.get());
-        check(BrowserEntry.video("电影.MKV") && !BrowserEntry.video("movie.mp4.txt"), "video filter");
+        check(BrowserEntry.classify("电影.MKV", null) == BrowserEntry.Type.VIDEO
+                && BrowserEntry.classify("movie.mp4.txt", null) == BrowserEntry.Type.UNKNOWN, "video filter");
+        check(BrowserEntry.previewable(BrowserEntry.classify("cover.JPG", null))
+                && BrowserEntry.previewable(BrowserEntry.classify("untitled", "image/png"))
+                && !BrowserEntry.previewable(BrowserEntry.classify("song.mp3", null)), "image and video preview filtering");
         List<String> subnet = LanScanner.subnet(new byte[]{(byte)192,(byte)168,2,12},24);
         check(subnet.size()==254 && subnet.get(0).equals("192.168.2.1") && subnet.get(253).equals("192.168.2.254"),"LAN subnet bounds");
         try (java.net.ServerSocket listener = new java.net.ServerSocket(0,1,java.net.InetAddress.getByName("127.0.0.1"))) {

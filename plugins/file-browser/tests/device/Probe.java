@@ -52,6 +52,47 @@ public class Probe extends Instrumentation {
         waitForIdleSync();Thread.sleep(200);
         sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER);waitForIdleSync();
     }
+    boolean showsThumbnail(String name) {
+        boolean[] visible={false};
+        ui(()->{
+            try {
+                GridView grid=list();
+                int first=grid.getFirstVisiblePosition();
+                for(int i=0;i<grid.getChildCount();i++){
+                    if (!grid.getAdapter().getItem(first+i).toString().endsWith(name)) continue;
+                    android.graphics.Bitmap image=(android.graphics.Bitmap)field(grid.getChildAt(i),"thumbnail");
+                    visible[0]=image!=null&&image.getWidth()>0&&image.getHeight()>0;
+                }
+            } catch(Exception error) { throw new RuntimeException(error); }
+        });
+        return visible[0];
+    }
+    void previews()throws Exception {
+        File directory=new File(activity.getExternalFilesDir(null),"previews");
+        check(directory.isDirectory(),"isolated preview fixture is available");
+        Class<?> entry=loader.loadClass("xiao.bu.channel.files.BrowserEntry");
+        Constructor<?> constructor=entry.getDeclaredConstructor(String.class,String.class,boolean.class,int.class);
+        constructor.setAccessible(true);
+        Object folder=constructor.newInstance("预览测试",directory.getAbsolutePath(),true,0);
+        Method navigate=plugin.getClass().getDeclaredMethod("navigate",entry,boolean.class);
+        navigate.setAccessible(true);
+        ui(()->{try{navigate.invoke(plugin,folder,false);}catch(Exception error){throw new RuntimeException(error);}});
+        loaded();
+        waitFor("picture thumbnail",()->showsThumbnail("photo-landscape.jpg"));
+        waitFor("video thumbnail",()->showsThumbnail("video.mp4"));
+        check(true,"local image and video thumbnails display decoded bitmaps");
+        row("photo-landscape.jpg");
+        waitFor("opened picture",()->{
+            final boolean[] ready={false};
+            ui(()->{try{ImageView photo=(ImageView)field(plugin,"picture");ready[0]=photo!=null&&photo.getDrawable()!=null;}
+                catch(Exception error){throw new RuntimeException(error);}});
+            return ready[0];
+        });
+        ui(()->root.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_DPAD_RIGHT)));
+        waitFor("next picture",()->((TextView)field(plugin,"pictureTitle")).getText().toString().contains("photo-portrait.jpg"));
+        back();
+        check(field(plugin,"picture")==null,"remote gallery navigation and return");
+    }
     VideoView video()throws Exception{return (VideoView)field(plugin,"video");}
     int position()throws Exception{final int[] p={0};ui(()->{try{p[0]=video().getCurrentPosition();}catch(Exception e){throw new RuntimeException(e);}});return p[0];}
     void playback(String name)throws Exception {
@@ -110,6 +151,7 @@ public class Probe extends Instrumentation {
                 public void chooseDirectory(android.webkit.ValueCallback<Uri[]> callback){callback.onReceiveValue(null);}
             });activity.setContentView(root);watchVideoCreation();}catch(Exception e){throw new RuntimeException(e);}});
             check(Build.VERSION.SDK_INT>=14,"Android "+Build.VERSION.RELEASE+" / API "+Build.VERSION.SDK_INT);loaded();
+            if(Boolean.parseBoolean(args.getString("previews"))){previews();result=Activity.RESULT_OK;return;}
             if(Boolean.parseBoolean(args.getString("screenshots"))){
                 log("CAPTURE browser");Thread.sleep(2000);
                 row("本机存储");row("Android");row("data");row("xiao.bu.filebrowserprobe");row("files");loaded();log("CAPTURE media");Thread.sleep(2000);

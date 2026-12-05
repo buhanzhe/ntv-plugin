@@ -1,6 +1,7 @@
 package xiao.bu.channel.files;
 
 import android.content.*;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.*;
@@ -36,7 +37,13 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ThreadPoolExecutor worker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
             new ArrayBlockingQueue<Runnable>(2));
-    private Future<?> pending;
+    private Future<?> pending, pictureLoad;
+    private final Runnable previewVisible = this::loadVisiblePreviews;
+    private FileThumbnails thumbnails;
+    private ImageView picture;
+    private TextView pictureTitle;
+    private List<BrowserEntry> gallery = Collections.emptyList();
+    private int pictureIndex, pictureRequest;
     private final ArrayList<BrowserEntry> entries = new ArrayList<>();
     private final ArrayDeque<BrowserEntry> stack = new ArrayDeque<>();
     private BrowserEntry current;
@@ -59,11 +66,18 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
     public View create(Context context, ClassLoader resources, JSONObject config, Host host) {
         if (!(host instanceof DirectoryHost)) throw new IllegalArgumentException("请更新 nTv 宿主");
         this.context = context; this.host = (DirectoryHost)host;
+        thumbnails = new FileThumbnails(context);
         root = new FileUi.Surface(context) {
             @Override public boolean dispatchKeyEvent(KeyEvent event) {
                 if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
-                    if (event.getAction() == KeyEvent.ACTION_UP) return onBack();
-                    return current != null || form != null || discovery != null || accessShell!=null || video != null;
+                    if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) return onBack();
+                    return current != null || form != null || discovery != null || accessShell!=null || playback != null;
+                }
+                if (picture != null && event.getAction() == KeyEvent.ACTION_DOWN
+                        && (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_LEFT
+                        || event.getKeyCode() == KeyEvent.KEYCODE_DPAD_RIGHT)) {
+                    showPicture(pictureIndex + (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1));
+                    return true;
                 }
                 if (video != null && event.getAction() == KeyEvent.ACTION_DOWN) {
                     int key = event.getKeyCode();
@@ -103,16 +117,23 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
         list.setAdapter(new ArrayAdapter<BrowserEntry>(context, android.R.layout.simple_list_item_1, entries) {
             public View getView(int position, View convert, ViewGroup parent) {
                 BrowserEntry entry=getItem(position);FileUi.Card view=convert instanceof FileUi.Card?(FileUi.Card)convert:new FileUi.Card(context);
-                int kind=entry.directory?(current==null&&(storageTab==1||"本机存储".equals(entry.name))?1:0):3;
-                view.bind(entry.name,entry.directory?(current==null?"存储空间 · 点击浏览":"文件夹 · 打开查看"):"视频 · 即点即播",kind);
-                view.setLayoutParams(new AbsListView.LayoutParams(-1,dp(140)));return view;
+                int kind=entry.directory&&current==null&&(storageTab==1||"本机存储".equals(entry.name))?1:entry.type.icon;
+                view.bind(entry,entry.directory&&current==null?"存储空间 · 点击浏览":entry.type.label,kind);
+                thumbnails.show(view,entry,smb,false);
+                view.setLayoutParams(new AbsListView.LayoutParams(-1,-2));
+                return view;
             }
         });
         list.setOnItemClickListener((parent, view, position, id) -> {
             BrowserEntry entry = entries.get(position);
             if (entry.directory) navigate(entry, true);
+            else if (entry.type == BrowserEntry.Type.IMAGE) openPicture(entry);
             else if (entry.kind == 2) playSmb(entry);
             else play(entry.kind == 1 ? Uri.parse(entry.location) : Uri.fromFile(new File(entry.location)));
+        });
+        list.setOnScrollListener(new AbsListView.OnScrollListener(){
+            public void onScrollStateChanged(AbsListView view,int state){queueVisiblePreviews();}
+            public void onScroll(AbsListView view,int first,int visible,int total){queueVisiblePreviews();}
         });
         browser.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
         status = label("", 11); browser.addView(status);
@@ -128,6 +149,21 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
         }
     }
 
+    private void queueVisiblePreviews(){
+        main.removeCallbacks(previewVisible);
+        if(foreground&&!disposed&&playback==null&&form==null&&discovery==null&&accessShell==null)main.postDelayed(previewVisible,65);
+    }
+    private void loadVisiblePreviews(){
+        if(!foreground||disposed||playback!=null||form!=null||discovery!=null||accessShell!=null)return;
+        int first=list.getFirstVisiblePosition(), count=list.getChildCount();
+        int end=Math.min(first+count,entries.size());
+        if(first<0||first>=end)return;
+        thumbnails.retain(entries.subList(first,end));
+        for(int i=first;i<end;i++){
+            View child=list.getChildAt(i-first);
+            if(child instanceof FileUi.Card)thumbnails.show((FileUi.Card)child,entries.get(i),smb,true);
+        }
+    }
     private void home() {
         cancelPermission();
         stack.clear();selections.clear(); current = null;nextSelection=homeSelection[storageTab]; path.setText(storageTab==0?"资料库  /  本机存储":"设备  /  U 盘与移动硬盘");
@@ -170,7 +206,7 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
             File[] files = new File(folder.location).listFiles();
             if (files == null) throw new IOException("目录不可读");
             List<BrowserEntry> result = new ArrayList<>();
-            for (File file : files) if (file.isDirectory() || BrowserEntry.video(file.getName()))
+            for (File file : files) if (file.isDirectory() || BrowserEntry.previewable(BrowserEntry.classify(file.getName(), null)))
                 result.add(new BrowserEntry(file.getName(), file.getAbsolutePath(), file.isDirectory(), 0));
             return result;
         });
@@ -273,13 +309,15 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
     }
 
     private void load(Task task) {
+        thumbnails.cancel();
+        thumbnails.clear();
         int token = ++generation;final int restore=nextSelection;nextSelection=0;final boolean preserveOrder=current==null&&storageTab==0; entries.clear(); changed(); status.setText("正在读取…");
         if (pending != null) pending.cancel(true); worker.purge();
         pending = worker.submit(() -> {
             try {
                 List<BrowserEntry> result = task.run(); if(!preserveOrder)Collections.sort(result);
                 main.post(() -> { if (!disposed && token == generation) {
-                    entries.addAll(result); changed(); status.setText(result.isEmpty() ? (current==null&&storageTab==1?"尚未发现外接存储 · 插入设备后点击刷新":"此目录没有视频或子文件夹") : result.size() + " 项 · 方向键选择，确定打开");
+                    entries.addAll(result); changed(); status.setText(result.isEmpty() ? (current==null&&storageTab==1?"尚未发现外接存储 · 插入设备后点击刷新":"此目录没有图片、视频或子文件夹") : result.size() + " 项 · 方向键选择，确定打开");
                     list.requestFocus();list.setSelection(Math.min(restore,Math.max(0,result.size()-1)));
                     if(result.isEmpty()&&accessButton!=null)accessButton.requestFocus();
                 }});
@@ -287,9 +325,13 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
                 status.setText(current!=null&&current.kind==2?"SMB 目录读取失败，请检查连接、账号和共享权限后重试":"目录不可读，请选择文件夹重新添加，或检查设备是否已挂载");if(current!=null&&current.kind!=2)showAccess(false);else if(accessButton!=null)accessButton.requestFocus();} }); }
         });
     }
-    private void changed() { ((ArrayAdapter<?>)list.getAdapter()).notifyDataSetChanged(); }
+    private void changed() {
+        ((ArrayAdapter<?>)list.getAdapter()).notifyDataSetChanged();
+        queueVisiblePreviews();
+    }
     private void discover() {
         if(!ensureNetworkPermission(()->discover()))return;
+        thumbnails.cancel();
         closeDiscovery();
         discovery = column(); final LinearLayout page = discovery;
         page.setPadding(dp(12),0,0,0);page.addView(label("网络共享",25));
@@ -332,6 +374,7 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
         if (discovery != null) { root.removeView(discoveryShell);discoveryShell=null; discovery = null;devices=null;libraryShell.setVisibility(View.VISIBLE); list.requestFocus(); }
     }
     private void connectForm(String initialAddress, boolean automatic) {
+        thumbnails.cancel();
         if (form != null) return;
         form = column(); form.setPadding(dp(20), dp(16), dp(20), dp(16));form.setBackgroundDrawable(FileUi.plate(0xee35547b,0xee152944,dp(16),0x669dc8ef));
         form.addView(label("共享资料库",10));form.addView(label("连接服务器",24));
@@ -364,7 +407,7 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
                         password.setText(""); closeForm(); stack.clear();
                         current = new BrowserEntry("SMB", next.root, true, 2); path.setText(next.root);
                         entries.clear(); entries.addAll(result); changed(); list.setSelection(0); list.requestFocus();
-                        status.setText(result.isEmpty() ? "此目录没有视频或子文件夹" : result.size() + " 项 · 确定打开，返回上一级");
+                        status.setText(result.isEmpty() ? "此目录没有图片、视频或子文件夹" : result.size() + " 项 · 确定打开，返回上一级");
                     });
                 } catch (Exception | LinkageError error) {
                     if (candidate != null) candidate.close();
@@ -397,11 +440,73 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
         catch (IOException error) { status.setText("无法启动 SMB 视频读取，请重试"); }
     }
     private void play(Uri uri) { playbackTitle=uri.getLastPathSegment()==null?"视频":uri.getLastPathSegment();stopVideo(); startVideo(uri); }
+    private void openPlayback() {
+        thumbnails.cancel();
+        playingSelection=Math.max(0,list.getSelectedItemPosition());
+        libraryShell.setVisibility(View.GONE);
+        playback = new FrameLayout(context);
+        playback.setBackgroundColor(Color.BLACK);
+        root.addView(playback, new FrameLayout.LayoutParams(-1,-1));
+    }
+
+    private void openPicture(BrowserEntry entry) {
+        ArrayList<BrowserEntry> photos = new ArrayList<>();
+        for (BrowserEntry item : entries) if (item.type == BrowserEntry.Type.IMAGE) photos.add(item);
+        int index = photos.indexOf(entry);
+        gallery = index >= 0 ? photos : Collections.singletonList(entry);
+        openPlayback();
+        picture = new ImageView(context);
+        picture.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        FrameLayout.LayoutParams imageLayout = new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER);
+        imageLayout.topMargin = dp(48);
+        playback.addView(picture,imageLayout);
+        LinearLayout bar = new LinearLayout(context);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(16),0,dp(8),0);
+        bar.setBackgroundColor(0xd51b2a41);
+        pictureTitle = label("",16);
+        pictureTitle.setSingleLine(true);
+        pictureTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        bar.addView(pictureTitle,new LinearLayout.LayoutParams(0,-2,1));
+        if (gallery.size() > 1) {
+            button(bar,"上一张",() -> showPicture(pictureIndex-1));
+            button(bar,"下一张",() -> showPicture(pictureIndex+1));
+        }
+        Button back = button(bar,"关闭",this::stopVideo);
+        playback.addView(bar,new FrameLayout.LayoutParams(-1,dp(48),Gravity.TOP));
+        back.requestFocus();
+        showPicture(Math.max(0,index));
+    }
+
+    private void showPicture(int index) {
+        if (index < 0 || index >= gallery.size()) return;
+        pictureIndex = index;
+        int token = ++pictureRequest;
+        if (pictureLoad != null) pictureLoad.cancel(true);
+        worker.purge();
+        BrowserEntry entry = gallery.get(index);
+        SmbSession session = smb;
+        String title = entry.name + "   " + (index + 1) + "/" + gallery.size();
+        pictureTitle.setText(title);
+        picture.setContentDescription(entry.name);
+        picture.setImageBitmap(thumbnails.cached(entry));
+        pictureLoad = worker.submit(() -> {
+            Bitmap decoded;
+            try { decoded = MediaPreview.picture(context,entry,session,1920); }
+            catch (Exception | LinkageError | OutOfMemoryError unavailable) { decoded = null; }
+            Bitmap result = decoded;
+            main.post(() -> {
+                if (disposed || token != pictureRequest || picture == null) return;
+                if (result != null) picture.setImageBitmap(result);
+                else pictureTitle.setText(title + " · 图片读取失败");
+            });
+        });
+    }
+
     private void startVideo(Uri uri) {
-        playingSelection=Math.max(0,list.getSelectedItemPosition());libraryShell.setVisibility(View.GONE);
-        playback = new FrameLayout(context); playback.setBackgroundColor(Color.BLACK);
+        openPlayback();
         video = new VideoView(context); FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER);
-        playback.addView(video, params); root.addView(playback, new FrameLayout.LayoutParams(-1, -1));
+        playback.addView(video, params);
         mediaReady=false;
         controller=new VideoControlsOverlay((android.app.Activity)context,new VideoControlsOverlay.Playback(){
             public boolean playing(){return mediaReady&&video!=null&&video.isPlaying();}
@@ -427,16 +532,20 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
         video.setVideoURI(uri); video.requestFocus();
     }
     private void stopVideo() {
+        pictureRequest++;
+        if (pictureLoad != null) { pictureLoad.cancel(true); pictureLoad=null; worker.purge(); }
+        if (picture != null) { picture.setImageDrawable(null); picture=null; pictureTitle=null; }
+        gallery=Collections.emptyList();
         resume = false;mediaReady=false;
         if (controller != null) { controller.hide(); controller = null; }
         if (video != null) { video.stopPlayback(); video = null; }
         if (playback != null) { root.removeView(playback); playback = null; }
         if (proxy != null) { proxy.close(); proxy = null; }
         if(libraryShell!=null)libraryShell.setVisibility(View.VISIBLE);
-        if (list != null) {list.requestFocus();list.setSelection(playingSelection);}
+        if (list != null) {list.requestFocus();list.setSelection(playingSelection);queueVisiblePreviews();}
     }
     public boolean onBack() {
-        if (video != null) { stopVideo(); return true; }
+        if (playback != null) { stopVideo(); return true; }
         if(accessShell!=null){boolean network=accessNetwork;cancelPermission();closeAccess();if(!network)home();return true;}
         if (discovery != null) { closeDiscovery(); return true; }
         if (form != null) { generation++; if (pending != null) pending.cancel(true); closeForm(); return true; }
@@ -446,7 +555,7 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
     }
     public void setActive(boolean active) {
         foreground=active;
-        if(active)resumeAccess();
+        if(active){resumeAccess();queueVisiblePreviews();}else thumbnails.cancel();
         if (video != null) {
             if (!active) { resume = video.isPlaying(); video.pause();if(controller!=null)controller.hide(); }
             else if (resume) { video.start(); resume = false; }
@@ -455,13 +564,13 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
     public void update(long positionMs, boolean playing) {}
     private void cleanup(SmbSession session) { new Thread(() -> session.close(), "files-smb-close").start(); }
     public void dispose() {
-        disposed = true; generation++; closeAccess();closeDiscovery(); stopVideo(); worker.shutdownNow(); main.removeCallbacksAndMessages(null);
+        disposed = true; generation++; closeAccess();closeDiscovery(); stopVideo(); thumbnails.close(); worker.shutdownNow(); main.removeCallbacksAndMessages(null);
         if (smb != null) { cleanup(smb); smb = null; }
     }
     private int dp(int value) { return Math.round(value * context.getResources().getDisplayMetrics().density); }
     private LinearLayout column() { LinearLayout view = new LinearLayout(context); view.setOrientation(LinearLayout.VERTICAL); return view; }
     private TextView label(String text, int size) { TextView view = new TextView(context); view.setText(text); view.setTextSize(size);view.setTextColor(size<=11?FileUi.MUTED:FileUi.INK);view.setTypeface(android.graphics.Typeface.create("sans-serif",size>=22?android.graphics.Typeface.BOLD:android.graphics.Typeface.NORMAL)); view.setPadding(0, dp(3), 0, dp(3)); return view; }
-    private void button(LinearLayout parent, String title, Runnable action) { Button button = new Button(context); button.setText(title);FileUi.button(button,false); button.setOnClickListener(v -> action.run());LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(parent.getOrientation()==LinearLayout.VERTICAL?-1:-2,dp(32));params.rightMargin=dp(6);params.bottomMargin=dp(5);parent.addView(button,params); }
+    private Button button(LinearLayout parent, String title, Runnable action) { Button button = new Button(context); button.setText(title);FileUi.button(button,false); button.setOnClickListener(v -> action.run());LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(parent.getOrientation()==LinearLayout.VERTICAL?-1:-2,dp(32));params.rightMargin=dp(6);params.bottomMargin=dp(5);parent.addView(button,params); return button; }
     private GridView grid(){GridView grid=new GridView(context);grid.setNumColumns(GridView.AUTO_FIT);grid.setColumnWidth(dp(120));grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);grid.setHorizontalSpacing(dp(8));grid.setVerticalSpacing(dp(6));grid.setPadding(0,dp(2),0,dp(2));grid.setClipToPadding(false);grid.setCacheColorHint(Color.TRANSPARENT);grid.setSelector(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
         grid.setOnKeyListener((v,key,event)->{if(event.getAction()==KeyEvent.ACTION_DOWN&&key==KeyEvent.KEYCODE_DPAD_LEFT){int columns=Math.max(1,grid.getNumColumns());if(Math.max(0,grid.getSelectedItemPosition())%columns==0){Button[] targets=discovery!=null?discoveryTabs:browserTabs;Button target=targets[discovery!=null?2:storageTab];target.requestFocus();return true;}}return false;});
         grid.setOnFocusChangeListener((v,focused)->{for(int i=0;i<grid.getChildCount();i++)grid.getChildAt(i).invalidate();});return grid;}

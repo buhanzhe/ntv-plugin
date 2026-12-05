@@ -24,10 +24,10 @@ with zipfile.ZipFile(jar) as archive:
     platform = HERE.parents[1] / '.codex-tmp/file-browser/android14.jar'
     with zipfile.ZipFile(platform) as android:
         legacy_types = {'L' + n[:-6] + ';' for n in android.namelist() if n.endswith('.class')}
-    # DocumentsContract is deliberately isolated in the SDK-guarded ModernStorage.
+    # DocumentsContract and MediaDataSource are isolated in SDK-guarded ModernStorage.
     for name in types:
         if name.startswith(('Ljava/', 'Ljavax/', 'Landroid/')):
-            assert name in legacy_types or name in {'Landroid/provider/DocumentsContract;','Landroid/content/UriPermission;','Landroid/app/AppOpsManager;'}, name
+            assert name in legacy_types or name in {'Landroid/provider/DocumentsContract;','Landroid/content/UriPermission;','Landroid/app/AppOpsManager;', 'Landroid/media/MediaDataSource;'}, name
     for forbidden in ['Ljava/lang/AutoCloseable;', 'Ljava/util/Objects;', 'Ljava/nio/charset/StandardCharsets;',
                       'Landroid/webkit/WebView;']:
         assert forbidden not in types, forbidden
@@ -43,5 +43,7 @@ with zipfile.ZipFile(jar) as archive:
         parent_index=struct.unpack_from('<I',dex,class_offset+i*32+8)[0]
         if parent_index!=0xffffffff:
             parent=string(struct.unpack_from('<I',dex,offset+parent_index*4)[0])
+            if parent == 'Landroid/media/MediaDataSource;':
+                assert name.startswith('Lxiao/bu/channel/files/ModernStorage$'), name
             assert parent not in {'Landroid/app/Activity;','Landroid/app/Service;','Landroid/webkit/WebView;'},name
 print('PASS artifact hash / API-14 metadata / compatibility references / host ABI ownership')
