@@ -71,7 +71,8 @@ def prepare(tag, output):
                 raise ValueError(f"Repeated release filename: {path.name}")
             assets[path.name] = path
             versions.append(item)
-        catalog.append({"id": plugin, "name": name, "kind": kind, "artifacts": versions})
+        if versions:
+            catalog.append({"id": plugin, "name": name, "kind": kind, "artifacts": versions})
     for filename, source in assets.items():
         shutil.copyfile(source, output / filename)
     write_json(output / "plugins.json", {"schema": 1, "release": tag, "plugins": catalog})

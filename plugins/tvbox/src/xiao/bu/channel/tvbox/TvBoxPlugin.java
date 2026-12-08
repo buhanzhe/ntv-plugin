@@ -2185,6 +2185,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     }
 
     private void startPlayback(RoutePlayback attempt, boolean fromPlayer, boolean autoAdvance) {
+        if (disposed || pending != null || screen != attempt.owner) return;
         PlayLine line = attempt.lines.get(attempt.selected);
         Episode episode = line.episodes.get(attempt.episode);
         String playerTitle;
@@ -2196,6 +2197,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
             playerTitle = attempt.title + " · " + (number.isEmpty() ? episode.title : number);
         }
         boolean firstRoute = !fromPlayer && !autoAdvance && attempt.failed.isEmpty();
+        boolean hostTransition = fromPlayer && !line.music && concealOutgoingVideo();
         cloudLoginAction = null;
         authorizationFeedbackUntil = 0;
         load(autoAdvance ? null : "正在解析播放地址…", () -> {
@@ -2257,7 +2259,22 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                     playHostVod(url, mediaHeaders, playerTitle, autoAdvance);
                 }
             };
-        }, reason -> showRouteFailure(attempt, reason));
+        }, reason -> {
+            if (hostTransition) host.status(reason);
+            showRouteFailure(attempt, reason);
+        });
+    }
+
+    private boolean concealOutgoingVideo() {
+        if (dashPlayer != null) {
+            dashPlayer.concealForSwitch();
+            return false;
+        }
+        if (container.isShown()) return false;
+        try { if (host.prepareVod()) return true; }
+        catch (LinkageError olderHost) { }
+        stopHostVod();
+        return false;
     }
 
     private boolean hostReportsVodFailures() {

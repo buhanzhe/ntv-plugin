@@ -261,6 +261,13 @@ final class BoxDashPlayer extends FrameLayout {
         return true;
     }
 
+    void concealForSwitch() {
+        if (closed) return;
+        surface.setVisibility(INVISIBLE);
+        wantPlaying = false;
+        player.setPlayWhenReady(false);
+    }
+
     private void describeVideo() {
         if (rendered) surface.setContentDescription("视频画面");
     }

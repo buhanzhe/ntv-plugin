@@ -25,6 +25,7 @@ final class BlPlayer extends FrameLayout implements SurfaceHolder.Callback,BlDan
     private SurfaceView surface;
     private final View videoCover;
     private boolean surfaceUsed;
+    private long systemFramePosition;
     private final LinearLayout controls;private final TextView time,status,subtitle,heading,subheading,clock,hint,debug;
     private final ImageButton toggle,dmButton;private final TimeBar seek;
     final BlDanmaku danmaku;
@@ -55,6 +56,8 @@ final class BlPlayer extends FrameLayout implements SurfaceHolder.Callback,BlDan
         checkPreparingTransport();
         if(engine instanceof BlDashPlayer&&((BlDashPlayer)engine).sampleVideoOutput())actions.slowVideo();
         long at=position(),length=duration();
+        if(engine instanceof BlSystemPlayer && prepared && width>0 && height>0
+                && videoCover.getVisibility()==VISIBLE && at>=systemFramePosition+120) revealVideoFrame();
         if(!seeking)updateTime(at,length);
         seek.update(at,length,buffered);
         long now=System.currentTimeMillis(),minute=now/60000;
@@ -155,15 +158,22 @@ final class BlPlayer extends FrameLayout implements SurfaceHolder.Callback,BlDan
         surface.getHolder().addCallback(this);
         addView(surface,0,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
     }
+    private void removeVideoSurface(){
+        surface.getHolder().removeCallback(this);
+        removeView(surface);
+        surfaceUsed=false;
+    }
+    private void revealVideoFrame(){
+        videoCover.setVisibility(INVISIBLE);
+        status.setVisibility(GONE);
+    }
     private void start(){
         if(closed||source.isEmpty())return;
         releaseEngine();danmaku.resync();mediaBytes=new AtomicLong();state="preparing";
         updateStatus("正在加载…",null);
         if(surfaceUsed){
             // Detach the producer's previous buffer queue before attaching another decoder.
-            surface.getHolder().removeCallback(this);
-            removeView(surface);
-            surfaceUsed=false;
+            removeVideoSurface();
             addVideoSurface();
             return;
         }
@@ -196,12 +206,23 @@ final class BlPlayer extends FrameLayout implements SurfaceHolder.Callback,BlDan
             surfaceUsed=true;p.setDisplay(surface.getHolder());
             p.setOnInfoListener((mp,what,extra)->{
                 if(!closed&&mp==engine&&what==IMediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START){
-                    videoCover.setVisibility(INVISIBLE);
+                    revealVideoFrame();
                     return true;
                 }
                 return false;
             });
-            p.setOnPreparedListener(new IMediaPlayer.OnPreparedListener(){public void onPrepared(IMediaPlayer mp){if(closed||engine!=mp)return;main.removeCallbacks(prepareTimeout);prepared=true;state=wantPlaying?"playing":"paused";status.setVisibility(GONE);if(mp instanceof BlSystemPlayer)videoCover.setVisibility(INVISIBLE);applySpeed();if(seekWhenReady>0)mp.seekTo(seekWhenReady);if(active&&wantPlaying)mp.start();danmaku.start();showControls();}});
+            p.setOnPreparedListener(mp->{
+                if(closed||engine!=mp)return;
+                main.removeCallbacks(prepareTimeout);
+                prepared=true;
+                state=wantPlaying?"playing":"paused";
+                systemFramePosition=segmentStart+seekWhenReady;
+                applySpeed();
+                if(seekWhenReady>0)mp.seekTo(seekWhenReady);
+                if(active&&wantPlaying)mp.start();
+                danmaku.start();
+                showControls();
+            });
             p.setOnVideoSizeChangedListener((mp,w,h,n,d)->{
                 if(engine!=mp||w<=0||h<=0)return;
                 width=w;height=h;
@@ -305,6 +326,10 @@ final class BlPlayer extends FrameLayout implements SurfaceHolder.Callback,BlDan
         releaseEngine();
         streams=new JSONArray();
         source="";
+        if(surfaceUsed){
+            removeVideoSurface();
+            addVideoSurface();
+        }
         state="loading";
         updateStatus(message,null);
     }
@@ -383,7 +408,7 @@ final class BlPlayer extends FrameLayout implements SurfaceHolder.Callback,BlDan
     }
     void active(boolean value){active=value;danmaku.active(value);main.removeCallbacks(tick);if(!value){if(engine!=null&&prepared)try{engine.pause();}catch(Exception ignored){}main.removeCallbacks(hide);}else{if(engine!=null&&prepared&&wantPlaying)try{engine.start();}catch(Exception ignored){}main.post(tick);danmaku.start();}}
     public void surfaceCreated(SurfaceHolder h){if(h==surface.getHolder()&&engine==null)start();}public void surfaceChanged(SurfaceHolder h,int f,int w,int height){}public void surfaceDestroyed(SurfaceHolder h){if(h!=surface.getHolder())return;surfaceUsed=false;position=position();seekWhenReady=live?0:Math.max(0,position-segmentStart);releaseEngine();}
-    void close(){if(closed)return;closed=true;main.removeCallbacksAndMessages(null);danmaku.close();releaseEngine();if(diskBuffer!=null)releases.execute(diskBuffer::close);releases.shutdown();}
+    void close(){if(closed)return;closed=true;main.removeCallbacksAndMessages(null);danmaku.close();releaseEngine();removeVideoSurface();if(diskBuffer!=null)releases.execute(diskBuffer::close);releases.shutdown();}
     boolean awaitRelease(long seconds)throws InterruptedException{return releases.awaitTermination(seconds,TimeUnit.SECONDS);}
     private final class TimeBar extends View {
         final Paint brush=new Paint(Paint.ANTI_ALIAS_FLAG);long at,length;int buffer;

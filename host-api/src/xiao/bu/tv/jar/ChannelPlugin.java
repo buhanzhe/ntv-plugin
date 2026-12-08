@@ -42,6 +42,7 @@ public interface ChannelPlugin {
             playVod(url, headers, title);
         }
         default boolean reportsVodPlaybackFailures() { return false; }
+        default boolean prepareVod() { return false; }
         default boolean stopVod() { return false; }
         JSONObject python(JSONObject request) throws Exception;
         void javascript(String source, ScriptHost host) throws Exception;
