@@ -24,10 +24,12 @@ with zipfile.ZipFile(jar) as archive:
     platform = HERE.parents[1] / '.codex-tmp/file-browser/android14.jar'
     with zipfile.ZipFile(platform) as android:
         legacy_types = {'L' + n[:-6] + ';' for n in android.namelist() if n.endswith('.class')}
-    # DocumentsContract and MediaDataSource are isolated in SDK-guarded ModernStorage.
+    guarded_types = {'Landroid/provider/DocumentsContract;', 'Landroid/content/UriPermission;',
+                     'Landroid/app/AppOpsManager;', 'Landroid/media/MediaDataSource;',
+                     'Landroid/security/KeyPairGeneratorSpec;', 'Landroid/security/KeyPairGeneratorSpec$Builder;'}
     for name in types:
         if name.startswith(('Ljava/', 'Ljavax/', 'Landroid/')):
-            assert name in legacy_types or name in {'Landroid/provider/DocumentsContract;','Landroid/content/UriPermission;','Landroid/app/AppOpsManager;', 'Landroid/media/MediaDataSource;'}, name
+            assert name in legacy_types or name in guarded_types, name
     for forbidden in ['Ljava/lang/AutoCloseable;', 'Ljava/util/Objects;', 'Ljava/nio/charset/StandardCharsets;',
                       'Landroid/webkit/WebView;']:
         assert forbidden not in types, forbidden

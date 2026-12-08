@@ -11,6 +11,7 @@ def stage(adb,jar):
     # stdin, then decode inside this probe's private directory.
     result=subprocess.run(adb+['shell','run-as',PACKAGE,'tee','files/plugin-under-test.b64'],input=base64.b64encode(jar.read_bytes()),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     if result.returncode:return 'false'
-    command="run-as "+PACKAGE+" sh -c 'base64 -d files/plugin-under-test.b64 > files/plugin-under-test.jar'"
-    result=subprocess.run(adb+['shell',command],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-    return 'true' if result.returncode==0 else 'false'
+    command=("run-as "+PACKAGE+" sh -c 'base64 -d files/plugin-under-test.b64 > files/plugin-under-test.jar"
+             " && [ -s files/plugin-under-test.jar ] && echo FILE_BROWSER_STAGED'")
+    result=subprocess.run(adb+['shell',command],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+    return 'true' if result.returncode==0 and b'FILE_BROWSER_STAGED' in result.stdout else 'false'

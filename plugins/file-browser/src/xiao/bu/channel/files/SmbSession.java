@@ -16,12 +16,7 @@ public final class SmbSession implements Closeable {
     private final CIFSContext context;
     public final String root;
     public SmbSession(String address, String domain, String user, String password) throws Exception {
-        address = address.replace(" ", "%20");
-        URI uri = new URI(address.endsWith("/") ? address : address + "/");
-        if (!"smb".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null
-                || uri.getQuery() != null || uri.getFragment() != null || uri.getPort() > 65535
-                || uri.getPort() == 0 || uri.getPath().contains("/../"))
-            throw new IllegalArgumentException("请输入 smb://服务器/共享名/，账号密码请填在独立输入框");
+        URI uri = SmbAddress.parse(address);
         // jcifs expects decoded share/path names, including Chinese and spaces.
         root = "smb://" + uri.getRawAuthority() + uri.getPath();
         Properties config = new Properties();

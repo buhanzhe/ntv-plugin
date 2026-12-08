@@ -20,12 +20,26 @@ public class Probe extends Instrumentation {
     StringBuilder report = new StringBuilder();
     boolean cpuOverlayPaused;
     volatile boolean rendered;volatile MediaPlayer observedPlayer;
-    void watchVideoCreation(){((ViewGroup)root).setOnHierarchyChangeListener(new ViewGroup.OnHierarchyChangeListener(){
-        public void onChildViewAdded(View parent,View child){observeVideo(child);}
-        public void onChildViewRemoved(View parent,View child){}
-    });}
-    void observeVideo(View view){if(view instanceof VideoView&&Build.VERSION.SDK_INT>=17){rendered=false;observedPlayer=null;((VideoView)view).setOnInfoListener((player,what,extra)->{observedPlayer=player;if(what==3)rendered=true;return false;});}
-        if(view instanceof ViewGroup){ViewGroup group=(ViewGroup)view;for(int i=0;i<group.getChildCount();i++)observeVideo(group.getChildAt(i));}}
+    void watchVideoCreation(){watchVideoChildren((ViewGroup)root);}
+    private void watchVideoChildren(ViewGroup group) {
+        group.setOnHierarchyChangeListener(new ViewGroup.OnHierarchyChangeListener(){
+            public void onChildViewAdded(View parent, View child){observeVideo(child);}
+            public void onChildViewRemoved(View parent, View child){}
+        });
+        for (int i=0;i<group.getChildCount();i++) observeVideo(group.getChildAt(i));
+    }
+    void observeVideo(View view) {
+        if (view instanceof FrameLayout) watchVideoChildren((ViewGroup)view);
+        if (view instanceof VideoView && Build.VERSION.SDK_INT>=17) {
+            rendered=false;
+            observedPlayer=null;
+            ((VideoView)view).setOnInfoListener((player,what,extra)->{
+                observedPlayer=player;
+                if (what==3) rendered=true;
+                return false;
+            });
+        }
+    }
     InputStream pluginInput()throws IOException{return Boolean.parseBoolean(args.getString("externalJar"))?new FileInputStream(new File(activity.getFilesDir(),"plugin-under-test.jar")):activity.getAssets().open("file-browser.jar");}
     void verifyJar(File jar)throws Exception{String expected=args.getString("expectedHash");if(expected==null)return;java.security.MessageDigest digest=java.security.MessageDigest.getInstance("SHA-256");try(InputStream in=new FileInputStream(jar)){byte[] buffer=new byte[32768];int n;while((n=in.read(buffer))!=-1)digest.update(buffer,0,n);}StringBuilder hex=new StringBuilder();for(byte b:digest.digest())hex.append(String.format(java.util.Locale.US,"%02x",b&255));check(expected.equals(hex.toString()),"delivered JAR SHA-256 "+hex);}
     final ComponentName cpuOverlay=new ComponentName("com.android.systemui","com.android.systemui.LoadAverageService");
@@ -198,6 +212,74 @@ public class Probe extends Instrumentation {
                 && String.valueOf(grid.getSelectedItem()).endsWith("  child"));
         check(true, "OK enters a folder and Back restores the original card after the directory order changes");
     }
+
+    private void rememberPassword(String phase) throws Exception {
+        String smbUrl = args.getString("smb");
+        java.net.URI uri = java.net.URI.create(smbUrl);
+        String prefKey = "smb-login-v1:" + uri.getHost().toLowerCase(Locale.US) + ":" + uri.getPort();
+        SharedPreferences prefs = activity.getSharedPreferences("file-browser", Context.MODE_PRIVATE);
+        click("SMB");
+        click("手动连接");
+        LinearLayout form = (LinearLayout) field(plugin, "form");
+        EditText address = (EditText) form.getChildAt(2), user = (EditText) form.getChildAt(3);
+        EditText password = (EditText) form.getChildAt(4), domain = (EditText) form.getChildAt(5);
+        CheckBox remember = (CheckBox) button(form, "记住密码");
+        check(remember != null, "remember password control is available");
+
+        if ("save".equals(phase)) {
+            ui(() -> { address.setText(smbUrl); user.setText("viewer"); domain.setText(""); });
+            check(!remember.isChecked() && !prefs.contains(prefKey), "remember is off by default for a new server");
+            setInTouchMode(false);
+            waitFor("connection form ready for remote input", () -> remember.getWidth() > 0 && root.hasWindowFocus());
+            ui(() -> { if (!domain.requestFocus()) throw new AssertionError("Domain field could not receive focus"); });
+            remoteKey(KeyEvent.KEYCODE_DPAD_DOWN);
+            check(root.findFocus() == remember, "remote reaches Remember password from the domain field");
+            remoteKey(KeyEvent.KEYCODE_DPAD_CENTER);
+            check(remember.isChecked(), "remote toggles Remember password");
+            ui(() -> password.setText("wrong-password"));
+            click("连接");
+            waitFor("wrong SMB password rejected", () -> message().contains("SMB 连接失败"));
+            check(!prefs.contains(prefKey), "failed SMB authentication never stores the password");
+            ui(() -> password.setText("test-password"));
+            click("连接");
+            waitFor("authenticated SMB directory", () -> field(plugin, "form") == null);
+            loaded();
+            String saved = prefs.getString(prefKey, "");
+            check(!saved.isEmpty() && !saved.contains("test-password"), "successful authentication stores a sealed password");
+            check(new JSONObject(saved).has("wrapped") == (Build.VERSION.SDK_INT >= 18),
+                    "saved password uses the device's supported key storage");
+            return;
+        }
+
+        check(password.length() == 0, "the form does not display a saved password");
+        if ("forgotten".equals(phase)) {
+            check(!remember.isChecked() && !prefs.contains(prefKey), "forgotten password stays removed across a restart");
+            return;
+        }
+        check("restore".equals(phase), "recognized password test phase");
+        check(remember.isChecked() && "viewer".contentEquals(user.getText()), "saved account loads in a fresh process");
+        String otherPort = smbUrl.replace(":" + uri.getPort() + "/", ":" + (uri.getPort() + 1) + "/");
+        ui(() -> address.setText(otherPort));
+        check(!remember.isChecked(), "saved credentials are scoped to the SMB port");
+        ui(() -> address.setText(smbUrl.replace(uri.getHost(), "other.invalid")));
+        check(!remember.isChecked(), "saved credentials are scoped to the SMB server");
+        ui(() -> { address.setText(smbUrl); user.setText("another-user"); });
+        check(!remember.isChecked(), "saved credentials are scoped to the account");
+        ui(() -> { user.setText("viewer"); domain.setText("OTHER"); });
+        check(!remember.isChecked(), "saved credentials are scoped to the domain");
+        ui(() -> domain.setText(""));
+        check(remember.isChecked() && password.length() == 0, "matching account can reuse its saved password");
+        click("连接");
+        waitFor("SMB reconnect using saved password", () -> field(plugin, "form") == null);
+        loaded();
+        check(list().getCount() > 0, "remembered password opens the authenticated share without typing");
+        click("SMB");
+        click("手动连接");
+        CheckBox savedRemember = (CheckBox) button((View) field(plugin, "form"), "记住密码");
+        ui(() -> savedRemember.requestFocus());
+        remoteKey(KeyEvent.KEYCODE_DPAD_CENTER);
+        check(!savedRemember.isChecked() && !prefs.contains(prefKey), "remote uncheck clears the saved credentials");
+    }
     void performance()throws Exception {
         File directory=new File(activity.getExternalFilesDir(null),"subfolder");directory.mkdirs();
         for(int i=0;i<600;i++)new File(directory,String.format(java.util.Locale.US,"clip-%03d.mp4",i)).createNewFile();
@@ -234,6 +316,7 @@ public class Probe extends Instrumentation {
                 public void chooseDirectory(android.webkit.ValueCallback<Uri[]> callback){callback.onReceiveValue(null);}
             });activity.setContentView(root);watchVideoCreation();}catch(Exception e){throw new RuntimeException(e);}});
             check(Build.VERSION.SDK_INT>=14,"Android "+Build.VERSION.RELEASE+" / API "+Build.VERSION.SDK_INT);loaded();
+            if (args.containsKey("rememberPassword")) { rememberPassword(args.getString("rememberPassword")); result = Activity.RESULT_OK; return; }
             if (args.containsKey("navigation")) { browseNavigation(args.getString("navigation")); result = Activity.RESULT_OK; return; }
             if(Boolean.parseBoolean(args.getString("previews"))){previews();result=Activity.RESULT_OK;return;}
             if(Boolean.parseBoolean(args.getString("screenshots"))){
@@ -247,7 +330,10 @@ public class Probe extends Instrumentation {
             }
             check(button(root,"添加文件夹")==null,"modern directory picker hidden on old Android");
             row("本机存储");row("Android");row("data");row("xiao.bu.filebrowserprobe");row("files");loaded();
-            check(list().getCount()==2,"local video filtering and subdirectory (text file hidden)");
+            Set<String> local = new HashSet<>();
+            for (int i=0;i<list().getCount();i++) local.add(String.valueOf(field(list().getAdapter().getItem(i),"name")));
+            check(local.contains("sample.mp4") && local.contains("subfolder") && !local.contains("hidden.txt"),
+                    "local video and subdirectory are shown, text file is filtered");
             row("sample.mp4");playback("local");back();check(video()==null,"local return releases player");
             if(Boolean.parseBoolean(args.getString("localOnly"))){result=Activity.RESULT_OK;return;}
             if(Boolean.parseBoolean(args.getString("perf")))performance();

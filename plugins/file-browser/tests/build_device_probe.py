@@ -6,8 +6,11 @@ import argparse
 import subprocess
 import zipfile
 
-parser=argparse.ArgumentParser();parser.add_argument('--target-sdk',type=int,default=25);args=parser.parse_args()
 ROOT=Path(__file__).resolve().parents[3]
+parser=argparse.ArgumentParser()
+parser.add_argument('--target-sdk',type=int,default=25)
+parser.add_argument('--jar',type=Path,default=ROOT/'plugins/file-browser/dist/file-browser.jar')
+args=parser.parse_args()
 OUT=ROOT/'.codex-tmp/file-browser/device'
 OUT.mkdir(parents=True,exist_ok=True)
 SDK=Path(os.environ.get('ANDROID_HOME','D:/android/sdk'))
@@ -43,7 +46,7 @@ subprocess.run([str(JAVA/'java.exe'),'-cp',str(BT/'lib/d8.jar'),'com.android.too
 apk=OUT/'unsigned.apk'
 subprocess.run([str(BT/'aapt.exe'),'package','-f','-M',str(manifest),'-I',str(ANDROID),'-F',str(apk)],check=True)
 with zipfile.ZipFile(apk,'a',compression=zipfile.ZIP_DEFLATED) as z:
-    z.write(dex/'classes.dex','classes.dex');z.write(ROOT/'plugins/file-browser/dist/file-browser.jar','assets/file-browser.jar')
+    z.write(dex/'classes.dex','classes.dex');z.write(args.jar,'assets/file-browser.jar')
 target=OUT/'probe.apk'
 subprocess.run([str(JAVA/'java.exe'),'-jar',str(BT/'lib/apksigner.jar'),'sign','--ks',str(Path.home()/'.android/debug.keystore'),
     '--ks-pass','pass:android','--key-pass','pass:android','--out',str(target),str(apk)],check=True)

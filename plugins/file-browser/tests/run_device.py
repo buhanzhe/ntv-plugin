@@ -20,16 +20,21 @@ parser=argparse.ArgumentParser()
 parser.add_argument('--serial',required=True)
 parser.add_argument('--host',required=True,help='LAN address reachable from the device')
 parser.add_argument('--port',type=int,default=39628)
+parser.add_argument('--jar',type=Path,default=ROOT/'plugins/file-browser/dist/file-browser.jar')
 parser.add_argument('--guest',action='store_true')
+parser.add_argument('--remember-password',action='store_true',help='Save, reconnect and forget across three isolated probe processes')
 parser.add_argument('--skip-scan',action='store_true',help='Test the explicit fixture port when LAN discovery is filtered')
 parser.add_argument('--screenshots',action='store_true')
 parser.add_argument('--perf',action='store_true')
 parser.add_argument('--adb',default='D:/android/sdk/platform-tools/adb.exe')
 args=parser.parse_args()
+if args.remember_password and args.guest:
+    parser.error('--remember-password requires the authenticated fixture')
 adb=[args.adb,'-s',args.serial]
 def run(*command,**kwargs):return subprocess.run(adb+list(command),check=True,**kwargs)
 version=run('shell','getprop','ro.build.version.sdk',capture_output=True,text=True).stdout.strip()
-if version not in {'15','19'}:raise SystemExit('This probe targets Android 4.0.4 / API 15 or Android 4.4 / API 19')
+if version not in {'15','19'} and not args.remember_password:
+    raise SystemExit('The playback probe targets Android 4.0.4 / API 15 or Android 4.4 / API 19')
 out=ROOT/'output/file-browser'/datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
 out.mkdir(parents=True)
 fixture=ROOT/'.codex-tmp/file-browser/device-share';fixture.mkdir(exist_ok=True)
@@ -56,7 +61,7 @@ threading.Thread(target=server.start,daemon=True).start()
 package='xiao.bu.filebrowserprobe'
 remote='/sdcard/Android/data/'+package+'/files'
 run('shell','mkdir','-p',remote+'/subfolder')
-jar=ROOT/'plugins/file-browser/dist/file-browser.jar'
+jar=args.jar
 jar_hash=hashlib.sha256(jar.read_bytes()).hexdigest()
 external=stage(adb,jar)
 run('push',str(video),remote+'/sample.mp4',stdout=subprocess.DEVNULL)
@@ -64,6 +69,17 @@ run('push',str(video),remote+'/sample.mp4',stdout=subprocess.DEVNULL)
 run('push',str(fixture/'hidden.txt'),remote+'/hidden.txt',stdout=subprocess.DEVNULL)
 run('shell','input','keyevent','224')
 command=['shell','am','instrument','-w','-e','externalJar',external,'-e','expectedHash',jar_hash,'-e','smb',f'smb://{args.host}:{port}/videos/','-e','scanHost',args.host,'-e','skipScan',str(args.skip_scan).lower(),'-e','guest','true' if args.guest else 'false','-e','screenshots','true' if args.screenshots else 'false','-e','perf','true' if args.perf else 'false',package+'/'+package+'.Probe']
+if args.remember_password:
+    for phase in ('save','restore','forgotten'):
+        run('shell','am','force-stop',package)
+        result = run(*command[:-1],'-e','rememberPassword',phase,command[-1],capture_output=True,
+                     text=True,encoding='utf-8',errors='replace',timeout=115)
+        (out/f'{phase}.txt').write_text(result.stdout,encoding='utf-8')
+        print(result.stdout,flush=True)
+        if 'FILE_BROWSER_RESULT=PASS' not in result.stdout or 'FAIL ' in result.stdout:
+            raise SystemExit('Remember password probe failed: '+phase)
+    print('Password persistence evidence:',out)
+    raise SystemExit(0)
 process=subprocess.Popen(adb+command,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace')
 lines=[];first_frame=None;captured=set()
 def collect():
@@ -85,7 +101,7 @@ try:process.wait(timeout=160)
 except subprocess.TimeoutExpired:process.kill();raise
 reader.join(20)
 result=''.join(lines);(out/'result.txt').write_text(result,encoding='utf-8')
-stats['first_frame']=first_frame;stats['plugin_sha256']=hashlib.sha256((ROOT/'plugins/file-browser/dist/file-browser.jar').read_bytes()).hexdigest()
+stats['first_frame']=first_frame;stats['plugin_sha256']=jar_hash
 (out/'transport.json').write_text(json.dumps(stats,indent=2),encoding='utf-8')
 run('shell','cat','/proc/mounts',stdout=(out/'mounts.txt').open('w'),text=True)
 print('Evidence:',out)

@@ -5,7 +5,9 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.*;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.*;
 import android.widget.*;
 import org.json.JSONObject;
@@ -390,7 +392,7 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
         ArrayAdapter<String> adapter = new ArrayAdapter<String>(context, android.R.layout.simple_list_item_1, hosts) {
             public View getView(int position, View convert, ViewGroup parent) {
                 FileUi.Card view=convert instanceof FileUi.Card?(FileUi.Card)convert:new FileUi.Card(context);
-                view.bind(getItem(position),"SMB 共享 · 免密优先",2);view.setLayoutParams(new AbsListView.LayoutParams(-1,dp(140)));return view;
+                view.bind(getItem(position),"SMB 共享",2);view.setLayoutParams(new AbsListView.LayoutParams(-1,dp(140)));return view;
             }
         };
         devices = grid();devices.setTag("scan-devices"); devices.setAdapter(adapter);
@@ -399,7 +401,7 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
             closeDiscovery(); connectForm(address, true);
         });
         page.addView(devices, new LinearLayout.LayoutParams(-1, 0, 1));
-        page.addView(label("选择设备即可尝试免密访问  ·  也支持手动连接", 11));
+        page.addView(label("选择设备即可连接  ·  也支持手动连接", 11));
         FileUi.Surface surface=new FileUi.Surface(context);discoveryShell=surface;surface.addView(withSidebar(page,2,false));libraryShell.setVisibility(View.GONE);root.addView(surface,new FrameLayout.LayoutParams(-1,-1));manual.requestFocus();
         scanner = new LanScanner(Build.VERSION.SDK_INT<=15?8:16); scanner.start(new LanScanner.Listener() {
             public void found(String address) { main.post(() -> {
@@ -424,54 +426,125 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
         if (form != null) return;
         form = column(); form.setPadding(dp(20), dp(16), dp(20), dp(16));form.setBackgroundDrawable(FileUi.plate(0xee35547b,0xee152944,dp(16),0x669dc8ef));
         form.addView(label("共享资料库",10));form.addView(label("连接服务器",24));
-        SharedPreferences prefs = context.getSharedPreferences("file-browser", 0);
-        EditText address = field("smb://192.168.1.10/视频/", initialAddress == null ? prefs.getString("address", "") : initialAddress, false);
-        EditText user = field("用户名（免密共享可留空）", automatic ? "" : prefs.getString("user", ""), false);
-        EditText password = field("密码（仅本次会话）", "", true);
-        EditText domain = field("域（可留空）", automatic ? "" : prefs.getString("domain", ""), false);
-        TextView connectionStatus = label(automatic ? "正在尝试免密访问…" : "免密共享只需填写地址，账号和密码留空", 11); form.addView(connectionStatus);
-        button(form, "连接", () -> {
-            if(!ensureNetworkPermission(()->{if(form!=null){Button connect=null;for(int i=0;i<form.getChildCount();i++){View child=form.getChildAt(i);if(child instanceof Button&&"连接".contentEquals(((Button)child).getText()))connect=(Button)child;}if(connect!=null)connect.performClick();}})){connectionStatus.setText("等待局域网访问许可…");return;}
-            final String url = address.getText().toString().trim(), username = user.getText().toString().trim(),
-                    secret = password.getText().toString(), realm = domain.getText().toString().trim();
-            // BaseContext can resolve local/NetBIOS addresses during initialization.
-            final int token = ++generation;
-            if (pending != null) pending.cancel(true); worker.purge();
-            status.setText("正在连接 SMB…");
-            connectionStatus.setText("正在连接 SMB…");
-            pending = worker.submit(() -> {
-                SmbSession candidate = null;
-                try {
-                    candidate = new SmbSession(url, realm, username, secret);
-                    final SmbSession next = candidate;
-                    final List<BrowserEntry> result = next.list(next.root); Collections.sort(result);
-                    main.post(() -> {
-                        if (disposed || token != generation || form == null) { cleanup(next); return; }
-                        SmbSession previous = smb; smb = next;
-                        if (previous != null) cleanup(previous);
-                        prefs.edit().putString("address", url).putString("user", username).putString("domain", realm).apply();
-                        password.setText(""); closeForm(); stack.clear();
-                        current = new BrowserEntry("SMB", next.root, true, 2); path.setText(next.root);
-                        updateLibraryTabs();
-                        entries.clear(); entries.addAll(result); changed(); list.setSelection(0); focusLibrary();
-                        status.setText(result.isEmpty() ? "此目录没有图片、视频或子文件夹" : result.size() + " 项 · 确定打开，返回上一级");
-                    });
-                } catch (Exception | LinkageError error) {
-                    if (candidate != null) candidate.close();
-                    main.post(() -> { if (!disposed && token == generation) {
-                        status.setText("SMB 连接失败，请检查地址、账号和共享权限");
-                        connectionStatus.setText("免密访问不可用或连接失败；请填写共享路径或账号密码后重试");
-                        Toast.makeText(context, "SMB 连接失败，请检查地址、账号和共享权限", Toast.LENGTH_LONG).show();
-                    }});
-                }
-            });
+        final LinearLayout connectionPage = form;
+        SharedPreferences prefs = context.getSharedPreferences("file-browser", Context.MODE_PRIVATE);
+        SmbLogins logins = new SmbLogins(context, prefs);
+        String initial = initialAddress == null ? prefs.getString("address", "") : initialAddress;
+        SmbLogins.Login saved = logins.find(initial);
+        EditText address = field("smb://192.168.1.10/视频/", automatic && saved != null ? saved.address : initial, false);
+        EditText user = field("用户名（免密共享可留空）", saved != null ? saved.user : automatic ? "" : prefs.getString("user", ""), false);
+        EditText password = field("密码", "", true);
+        password.setSaveEnabled(false);
+        EditText domain = field("域（可留空）", saved != null ? saved.domain : automatic ? "" : prefs.getString("domain", ""), false);
+
+        CheckBox remember = new CheckBox(context);
+        remember.setText("记住密码");
+        remember.setFocusable(true);
+        FileUi.button(remember, false);
+        remember.setGravity(Gravity.CENTER_VERTICAL | Gravity.LEFT);
+        form.addView(remember, new LinearLayout.LayoutParams(-1, dp(36)));
+        final SmbLogins.Login[] matched = new SmbLogins.Login[1];
+        Runnable updateSavedLogin = () -> {
+            SmbLogins.Login login = logins.find(address.getText().toString().trim());
+            if (login != null && !login.matches(user.getText().toString().trim(), domain.getText().toString().trim())) login = null;
+            if (matched[0] != null || login != null) remember.setChecked(login != null);
+            matched[0] = login;
+            password.setHint(login == null ? "密码" : "已保存密码，留空即可使用");
+        };
+        TextWatcher loginFields = new TextWatcher() {
+            public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+            public void onTextChanged(CharSequence text, int start, int before, int count) { updateSavedLogin.run(); }
+            public void afterTextChanged(Editable text) {}
+        };
+        address.addTextChangedListener(loginFields);
+        user.addTextChangedListener(loginFields);
+        domain.addTextChangedListener(loginFields);
+        remember.setOnClickListener(view -> {
+            if (!remember.isChecked() && matched[0] != null) {
+                logins.forget(matched[0]);
+                updateSavedLogin.run();
+            }
+        });
+        updateSavedLogin.run();
+
+        TextView connectionStatus = label(automatic && saved == null ? "正在尝试免密访问…" :
+                "免密共享只需填写地址，账号和密码留空", 11);
+        form.addView(connectionStatus);
+        Button connect = button(form, "连接", new Runnable() {
+            public void run() {
+                if (disposed || form != connectionPage) return;
+                if (!ensureNetworkPermission(this)) { connectionStatus.setText("等待局域网访问许可…"); return; }
+                String url = address.getText().toString().trim(), username = user.getText().toString().trim();
+                String secret = password.getText().toString(), realm = domain.getText().toString().trim();
+                SmbLogins.Login remembered = remember.isChecked() && secret.isEmpty() ? logins.find(url) : null;
+                if (remembered != null && !remembered.matches(username, realm)) remembered = null;
+                SmbLogins.Login savedLogin = remembered;
+                boolean savePassword = remember.isChecked() && !username.isEmpty() && !secret.isEmpty();
+                int token = ++generation;
+                if (pending != null) pending.cancel(true);
+                worker.purge();
+                status.setText("正在连接 SMB…");
+                connectionStatus.setText("正在连接 SMB…");
+                pending = worker.submit(() -> {
+                    SmbSession candidate = null;
+                    String effectivePassword = null;
+                    try {
+                        // Resolve saved secrets on the worker, without populating the text field.
+                        effectivePassword = savedLogin == null ? secret : logins.password(savedLogin);
+                        candidate = new SmbSession(url, realm, username, effectivePassword);
+                        SmbSession next = candidate;
+                        List<BrowserEntry> result = next.list(next.root);
+                        Collections.sort(result);
+                        SmbLogins.Login prepared = savePassword ? prepareSmbLogin(logins, url, username, realm, secret) : null;
+                        main.post(() -> {
+                            if (disposed || token != generation || form != connectionPage) { cleanup(next); return; }
+                            SmbSession previous = smb;
+                            smb = next;
+                            if (previous != null) cleanup(previous);
+                            SharedPreferences.Editor edit = prefs.edit().putString("address", url)
+                                    .putString("user", username).putString("domain", realm);
+                            if (savePassword && remember.isChecked() && url.equals(address.getText().toString().trim())
+                                    && username.equals(user.getText().toString().trim())
+                                    && realm.equals(domain.getText().toString().trim())
+                                    && secret.contentEquals(password.getText())) {
+                                if (prepared != null) logins.save(edit, prepared);
+                                else Toast.makeText(context, "已连接，无法保存密码", Toast.LENGTH_LONG).show();
+                            }
+                            edit.apply();
+                            password.setText("");
+                            closeForm();
+                            stack.clear();
+                            current = new BrowserEntry("SMB", next.root, true, 2);
+                            path.setText(next.root);
+                            updateLibraryTabs();
+                            entries.clear(); entries.addAll(result); changed(); list.setSelection(0); focusLibrary();
+                            status.setText(result.isEmpty() ? "此目录没有图片、视频或子文件夹" : result.size() + " 项 · 确定打开，返回上一级");
+                        });
+                    } catch (Exception | LinkageError error) {
+                        boolean savedUnavailable = savedLogin != null && effectivePassword == null;
+                        if (candidate != null) candidate.close();
+                        main.post(() -> { if (!disposed && token == generation && form == connectionPage) {
+                            String message = savedUnavailable ? "保存的密码无法读取，请重新输入" : "SMB 连接失败，请检查地址、账号和共享权限";
+                            status.setText(message);
+                            connectionStatus.setText(savedLogin == null ? "请检查共享路径或账号密码后重试" : message);
+                            Toast.makeText(context, message, Toast.LENGTH_LONG).show();
+                        }});
+                    }
+                });
+            }
         });
         button(form, "取消", () -> closeForm());
         ScrollView scroll = new ScrollView(context);scroll.setFillViewport(false);scroll.setPadding(dp(28),dp(14),dp(28),dp(14));scroll.setBackgroundColor(0xcc0c1c34); scroll.setTag("connection"); scroll.addView(form);
         libraryShell.setVisibility(View.GONE);root.addView(scroll, new FrameLayout.LayoutParams(-1, -1)); address.requestFocus();
-        if (automatic) { Button connect = null; for (int i = 0; i < form.getChildCount(); i++) {
-            View child = form.getChildAt(i); if (child instanceof Button && "连接".contentEquals(((Button)child).getText())) connect = (Button)child;
-        } if (connect != null) connect.performClick(); }
+        if (automatic) connect.performClick();
+    }
+
+    private SmbLogins.Login prepareSmbLogin(SmbLogins logins, String url, String user, String domain, String password) {
+        try {
+            return logins.prepare(url, user, domain, password);
+        } catch (Exception | LinkageError unavailable) {
+            return null;
+        }
     }
     private EditText field(String hint, String value, boolean password) {
         EditText input = new EditText(context); input.setSingleLine(true); input.setTextColor(Color.WHITE);

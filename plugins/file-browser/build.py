@@ -39,7 +39,7 @@ if classes.exists():
 classes.mkdir()
 android = sdk / 'platforms/android-30/android.jar'
 # Compile the baseline entry point against actual Android 4.0 stubs too. Modern
-# storage is isolated and compiled separately against the installed SDK.
+# storage and Keystore calls are isolated and compiled against the installed SDK.
 legacy = out / 'android14.jar'
 if not legacy.exists():
     with urllib.request.urlopen('https://dl.google.com/android/repository/android-14_r04.zip', timeout=60) as response:
@@ -58,7 +58,7 @@ subprocess.run([str(java / ('javac' + exe)), '-source', '8', '-target', '8', '-e
 subprocess.run([str(java / ('javac' + exe)), '-source', '8', '-target', '8', '-encoding', 'UTF-8',
                 '-cp', os.pathsep.join(map(str, [legacy, classes, *libraries])), '-d', str(classes),
                 str(ROOT / 'host-api/src/xiao/bu/tv/jar/ChannelPlugin.java'),
-                *[str(p) for p in (HERE / 'src').rglob('*.java') if p.name != 'ModernStorage.java']], check=True)
+                *[str(p) for p in (HERE / 'src').rglob('*.java') if p.name not in {'ModernStorage.java', 'SmbPasswordKey.java'}]], check=True)
 program, contract = out / 'program.jar', out / 'contract.jar'
 with zipfile.ZipFile(program, 'w') as code, zipfile.ZipFile(contract, 'w') as api:
     for file in sorted(classes.rglob('*.class')):
@@ -79,7 +79,7 @@ with zipfile.ZipFile(jar, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
         info.compress_type = zipfile.ZIP_DEFLATED
         archive.writestr(info, data)
     write('classes.dex', (dex / 'classes.dex').read_bytes())
-    write('channel-plugin.json', json.dumps(dict(api=1, version=9, minSdk=14, native=True,
+    write('channel-plugin.json', json.dumps(dict(api=1, version=10, minSdk=14, native=True,
           entry='xiao.bu.channel.files.FileBrowserPlugin')))
     for name in ['NOTICE', 'LICENSE-jcifs', 'LICENSE-slf4j', 'LICENSE-bouncycastle']:
         write(name, (HERE / name).read_bytes().replace(b'\r\n', b'\n'))
