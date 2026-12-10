@@ -152,7 +152,7 @@ def build(args):
     is_python = args.plugin == "python"
     info = (dict(api=1, version=4, minSdk=14 if arm32 else 24, entry="xiao.bu.python.RuntimePlugin",
                  abis=[args.abi], pythonVersion="3.11.17" if arm32 else PYTHON_VERSION)
-            if is_python else dict(api=1, version=11, minSdk=14, entry="xiao.bu.channel.tvbox.TvBoxPlugin",
+            if is_python else dict(api=1, version=13, minSdk=14, entry="xiao.bu.channel.tvbox.TvBoxPlugin",
                                    native=True, hostCapability="VodHost", blockHostChannelClick=True))
     android = args.sdk / "platforms/android-34/android.jar"
     classes = output / "classes"
@@ -169,7 +169,7 @@ def build(args):
     sources = sorted((folder / "src").rglob("*.java"))
     if not is_python:
         bl_ui = PLUGINS / "bl/src/xiao/bu/channel/bl"
-        sources.extend(bl_ui / name for name in ("BlUi.java", "BlTheme.java", "BlFrameStats.java"))
+        sources.extend(bl_ui / name for name in ("BlUi.java", "BlTheme.java", "BlFrameStats.java", "DashCodecWarmup.java"))
         cache = Path.home() / ".gradle/caches/modules-2/files-2.1"
         for name in ("okhttp-3.12.13.jar", "okio-1.15.0.jar"):
             candidates = sorted(cache.rglob(name))

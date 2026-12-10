@@ -22,25 +22,23 @@ METADATA = {
 }
 
 
-def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
 def artifact(path, kind, tag):
     with ZipFile(path) as archive:
         info = json.loads(archive.read(METADATA[kind]))
         if archive.getinfo("classes.dex").file_size < 112:
             raise ValueError(f"Missing plugin DEX in {path}")
     size = path.stat().st_size
-    sha = digest(path)
+    if not 0 < size <= 32 * 1024 * 1024:
+        raise ValueError(f"Plugin size is invalid: {path}")
+    payload = path.read_bytes()
+    sha = hashlib.sha256(payload).hexdigest()
     recorded = path.with_suffix(".sha256")
     if recorded.is_file() and recorded.read_text().strip() != sha:
         raise ValueError(f"SHA-256 changed without rebuilding {path}")
-    if not 0 < size <= 32 * 1024 * 1024:
-        raise ValueError(f"Plugin size is invalid: {path}")
     item = {
         "file": path.name, "url": f"{RELEASES}download/{tag}/{path.name}",
-        "sha256": sha, "bytes": size, "version": str(info["version"]),
+        "sha256": sha, "md5": hashlib.md5(payload).hexdigest(),
+        "bytes": len(payload), "version": str(info["version"]),
         "minSdk": info.get("minSdk", 14), "abis": info.get("abis", sorted(info.get("engines", {}))),
     }
     for key in ("pythonVersion", "minWebView"):

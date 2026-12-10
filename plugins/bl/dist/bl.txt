@@ -1,2 +1,2 @@
 视频,#genre#
-BL 哔哩哔哩,https://github.com/buhanzhe/ntv-plugin/releases/download/v1.0.8/bl.jar?sha256=73b71add12e4ec2fea5aafe68e39f031fd8d71b9d4e6fcb03ef5bc71fe5be223
+BL 哔哩哔哩,https://github.com/buhanzhe/ntv-plugin/releases/download/v1.0.9/bl.jar?sha256=e442444512c1dfd8a3ffe82cd597f4879dbc2f2474ecf3c6e7e570202c00024e

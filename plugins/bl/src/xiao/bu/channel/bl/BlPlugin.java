@@ -102,6 +102,7 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
     public View create(Context context,ClassLoader resources,JSONObject config,Host host)throws Exception{
         if(!(host instanceof ChannelPlugin.NativeHost))throw new java.io.IOException("BL 需要更新支持原生插件的宿主 APK");
         Object client=((ChannelPlugin.NativeHost)host).httpClient();if(!(client instanceof OkHttpClient))throw new java.io.IOException("宿主共享 OkHttp 不可用");
+        DashCodecWarmup.start();
         // A fixed, separate namespace lets device instrumentation leave real accounts/history intact.
         String preferences=config.optBoolean("testPreferences",false)?"ntv-bl-instrumentation":"ntv-bl";
         this.context=context;this.host=host;ui=new BlUi(context);api=new BlApi((OkHttpClient)client,context.getSharedPreferences(preferences,Context.MODE_PRIVATE),config);images=new BlImages(api,resources);proxy=new BlMediaProxy(api);

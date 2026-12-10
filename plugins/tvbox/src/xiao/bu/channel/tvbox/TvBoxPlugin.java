@@ -357,6 +357,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
 
     @Override public View create(Context context, ClassLoader assets, JSONObject config, Host base) throws Exception {
         if (!(base instanceof VodHost)) throw new IOException("请更新 nTv 以运行 TVBox");
+        xiao.bu.channel.bl.DashCodecWarmup.start();
         host = (VodHost) base;
         this.context = context;
         ui = new BoxUi(context);
@@ -2212,10 +2213,9 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
             okhttp3.HttpUrl address = BoxHttp.url(url);
             boolean dash = result.optString("format").toLowerCase(java.util.Locale.US).contains("dash")
                     || address.encodedPath().endsWith(".mpd") || "mpd".equals(address.queryParameter("type"));
-            if (dash && android.os.Build.VERSION.SDK_INT < 16) {
-                return () -> toast("DASH 播放需要 Android 4.1 或更新系统");
-            }
-            if (dash && !(host instanceof ChannelPlugin.PlayerUiHost)) {
+            boolean pluginDash = dash && android.os.Build.VERSION.SDK_INT >= 16;
+            String playbackUrl = dash && !pluginDash ? address.newBuilder().fragment("ntv-dash").build().toString() : url;
+            if (pluginDash && !(host instanceof ChannelPlugin.PlayerUiHost)) {
                 return () -> toast("播放 DASH 需要更新 nTv");
             }
             // A failed initial manifest can make older hosts reopen the plugin channel.
@@ -2231,14 +2231,14 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
             }
             return () -> {
                 if (screen != attempt.owner) return;
-                if (dash && fromPlayer && dashPlayer == null && !container.isShown() && !stopHostVod()) {
+                if (pluginDash && fromPlayer && dashPlayer == null && !container.isShown() && !stopHostVod()) {
                     toast("切换到 DASH 线路需要更新 nTv");
                     return;
                 }
                 if (dashPlayer != null) closeDashPlayer();
                 playback = attempt;
                 attempt.failed.remove(attempt.selected);
-                if (dash) {
+                if (pluginDash) {
                     try {
                         dashPlayer = new BoxDashPlayer(ui, (ChannelPlugin.PlayerUiHost) host, http,
                                 source, url, mediaHeaders, playerTitle, !autoAdvance, () -> {
@@ -2256,7 +2256,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                         showRouteFailure(attempt, "DASH 播放初始化失败");
                     }
                 } else {
-                    playHostVod(url, mediaHeaders, playerTitle, autoAdvance);
+                    playHostVod(playbackUrl, mediaHeaders, playerTitle, autoAdvance);
                 }
             };
         }, reason -> {
