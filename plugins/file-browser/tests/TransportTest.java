@@ -62,9 +62,11 @@ public final class TransportTest {
         check(closed.get() == 11, "all source handles closed: " + closed.get());
         check(BrowserEntry.classify("电影.MKV", null) == BrowserEntry.Type.VIDEO
                 && BrowserEntry.classify("movie.mp4.txt", null) == BrowserEntry.Type.UNKNOWN, "video filter");
-        check(BrowserEntry.previewable(BrowserEntry.classify("cover.JPG", null))
-                && BrowserEntry.previewable(BrowserEntry.classify("untitled", "image/png"))
-                && !BrowserEntry.previewable(BrowserEntry.classify("song.mp3", null)), "image and video preview filtering");
+        check(BrowserEntry.isMedia(BrowserEntry.classify("cover.JPG", null))
+                && BrowserEntry.isMedia(BrowserEntry.classify("untitled", "image/png"))
+                && BrowserEntry.isMedia(BrowserEntry.classify("song.mp3", null))
+                && BrowserEntry.isMedia(BrowserEntry.classify("untitled", "audio/mpeg"))
+                && !BrowserEntry.isMedia(BrowserEntry.classify("song.mp3.txt", null)), "media directory filtering");
         List<String> subnet = LanScanner.subnet(new byte[]{(byte)192,(byte)168,2,12},24);
         check(subnet.size()==254 && subnet.get(0).equals("192.168.2.1") && subnet.get(253).equals("192.168.2.254"),"LAN subnet bounds");
         try (java.net.ServerSocket listener = new java.net.ServerSocket(0,1,java.net.InetAddress.getByName("127.0.0.1"))) {

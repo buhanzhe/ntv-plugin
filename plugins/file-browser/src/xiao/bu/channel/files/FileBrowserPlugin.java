@@ -3,6 +3,8 @@ package xiao.bu.channel.files;
 import android.content.*;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.media.AudioManager;
+import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.*;
 import android.text.Editable;
@@ -51,9 +53,12 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
     private SmbSession smb;
     private MediaProxy proxy;
     private VideoView video;
+    private FileVideoTexture videoTexture;
+    private MediaPlayer media;
     private VideoControlsOverlay controller;
     private boolean mediaReady,foreground=true;
     private String playbackTitle="视频";
+    private BrowserEntry.Type playbackType;
     private int generation;
     private boolean disposed, resume;
     private boolean storagePermissionPending;
@@ -80,11 +85,11 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
                     showPicture(pictureIndex + (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1));
                     return true;
                 }
-                if (video != null && event.getAction() == KeyEvent.ACTION_DOWN) {
+                if (controller != null && event.getAction() == KeyEvent.ACTION_DOWN) {
                     int key = event.getKeyCode();
                     if(key==KeyEvent.KEYCODE_MENU||key==KeyEvent.KEYCODE_DPAD_DOWN&&!controller.hasFocus()){controller.show();controller.focusPrimary();return true;}
                     if ((key == KeyEvent.KEYCODE_DPAD_CENTER || key==KeyEvent.KEYCODE_ENTER)&&!controller.hasFocus() || key == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
-                        if (mediaReady) {if (video.isPlaying()) video.pause(); else video.start();} controller.show(); return true;
+                        togglePlayback(); controller.show(); return true;
                     }
                     if (!controller.hasFocus()&&(key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT)) {
                         if(mediaReady)controller.step(key == KeyEvent.KEYCODE_DPAD_LEFT ? -10000 : 10000);
@@ -108,7 +113,10 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
         heading.addView(titles,new LinearLayout.LayoutParams(0,-2,1));
         LinearLayout actions = new LinearLayout(context);
         button(actions, "选择视频", () -> this.host.chooseFiles(files -> {
-            if (!disposed && files != null && files.length > 0) play(files[0]);
+            if (!disposed && files != null && files.length > 0) {
+                Uri uri = files[0];
+                play(null, uri, uri.getLastPathSegment(), BrowserEntry.Type.VIDEO);
+            }
         }, "video/*", false));
         button(actions, "上一级", () -> onBack());
         HorizontalScrollView actionScroll = new HorizontalScrollView(context); actionScroll.setHorizontalScrollBarEnabled(false); actionScroll.addView(actions);
@@ -131,8 +139,7 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
             if (view instanceof FileUi.Card && !((FileUi.Card) view).isBoundTo(entry)) return;
             if (entry.directory) navigate(entry, true);
             else if (entry.type == BrowserEntry.Type.IMAGE) openPicture(entry);
-            else if (entry.kind == 2) playSmb(entry);
-            else play(entry.kind == 1 ? Uri.parse(entry.location) : Uri.fromFile(new File(entry.location)));
+            else play(entry);
         });
         list.setOnScrollListener(new AbsListView.OnScrollListener(){
             public void onScrollStateChanged(AbsListView view,int state){queueVisiblePreviews();}
@@ -229,7 +236,7 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
             File[] files = new File(folder.location).listFiles();
             if (files == null) throw new IOException("目录不可读");
             List<BrowserEntry> result = new ArrayList<>();
-            for (File file : files) if (file.isDirectory() || BrowserEntry.previewable(BrowserEntry.classify(file.getName(), null)))
+            for (File file : files) if (file.isDirectory() || BrowserEntry.isMedia(BrowserEntry.classify(file.getName(), null)))
                 result.add(new BrowserEntry(file.getName(), file.getAbsolutePath(), file.isDirectory(), 0));
             return result;
         }, restore);
@@ -357,7 +364,7 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
             try {
                 List<BrowserEntry> result = task.run(); if(!preserveOrder)Collections.sort(result);
                 main.post(() -> { if (!disposed && token == generation) {
-                    entries.addAll(result); changed(); status.setText(result.isEmpty() ? (current==null&&storageTab==1?"尚未发现外接存储 · 插入设备后点击刷新":"此目录没有图片、视频或子文件夹") : result.size() + " 项 · 方向键选择，确定打开");
+                    entries.addAll(result); changed(); status.setText(result.isEmpty() ? (current==null&&storageTab==1?"尚未发现外接存储 · 插入设备后点击刷新":"此目录没有媒体文件或子文件夹") : result.size() + " 项 · 方向键选择，确定打开");
                     int position = 0;
                     if (restore != null) for (int i = 0; i < result.size(); i++) {
                         BrowserEntry entry = result.get(i);
@@ -554,12 +561,27 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
         LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,dp(40));params.bottomMargin=dp(9);form.addView(input,params); return input;
     }
     private void closeForm() { cancelPermission();generation++; if (pending != null) pending.cancel(true); View modal = root.findViewWithTag("connection"); if (modal != null) root.removeView(modal); form = null;libraryShell.setVisibility(View.VISIBLE); list.requestFocus(); }
-    private void playSmb(BrowserEntry entry) {
-        playbackTitle=entry.name;
-        try { stopVideo(); proxy = new MediaProxy(smb.source(entry.location)); startVideo(Uri.parse(proxy.url())); }
-        catch (IOException error) { status.setText("无法启动 SMB 视频读取，请重试"); }
+    private void play(BrowserEntry entry) {
+        Uri uri = entry.kind == 2 ? null : entry.kind == 1 ? Uri.parse(entry.location) : Uri.fromFile(new File(entry.location));
+        play(entry.kind == 2 ? entry.location : null, uri, entry.name, entry.type);
     }
-    private void play(Uri uri) { playbackTitle=uri.getLastPathSegment()==null?"视频":uri.getLastPathSegment();stopVideo(); startVideo(uri); }
+
+    private void play(String smbPath, Uri uri, String title, BrowserEntry.Type type) {
+        if (playback != null) stopVideo();
+        playbackTitle = title == null ? type.label : title;
+        playbackType = type;
+        try {
+            if (smbPath != null) {
+                proxy = new MediaProxy(smb.source(smbPath));
+                uri = Uri.parse(proxy.url());
+            }
+            openPlayback();
+            if (type == BrowserEntry.Type.MUSIC || FileVideoTexture.preferred(root)) startMedia(uri);
+            else startVideo(uri);
+        } catch (IOException | RuntimeException error) {
+            playbackFailed();
+        }
+    }
     private void openPlayback() {
         thumbnails.cancel();
         playingSelection=Math.max(0,list.getSelectedItemPosition());
@@ -624,20 +646,75 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
     }
 
     private void startVideo(Uri uri) {
-        openPlayback();
-        video = new VideoView(context); FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER);
-        playback.addView(video, params);
-        mediaReady=false;
+        VideoView opened = new VideoView(context);
+        video = opened;
+        playback.addView(opened, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        addControls();
+        showControlsOnTouch(opened);
+        opened.setOnPreparedListener(player -> { if (video == opened) prepared(); });
+        opened.setOnErrorListener((player, what, extra) -> { if (video == opened) playbackFailed(); return true; });
+        opened.setOnCompletionListener(player -> { if (video == opened) stopVideo(); });
+        opened.setVideoURI(uri);
+    }
+
+    private void startMedia(Uri uri) throws IOException {
+        MediaPlayer opened = new MediaPlayer();
+        media = opened;
+        opened.setAudioStreamType(AudioManager.STREAM_MUSIC);
+        opened.setOnPreparedListener(player -> { if (media == player) prepared(); });
+        opened.setOnErrorListener((player, what, extra) -> { if (media == player) playbackFailed(); return true; });
+        opened.setOnCompletionListener(player -> { if (media == player) stopVideo(); });
+        opened.setDataSource(context, uri);
+        if (playbackType == BrowserEntry.Type.MUSIC) {
+            LinearLayout art = column();
+            art.setGravity(Gravity.CENTER);
+            ImageView icon = new ImageView(context);
+            icon.setImageDrawable(FileIcons.icon(BrowserEntry.Type.MUSIC.icon));
+            icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            art.addView(icon, new LinearLayout.LayoutParams(dp(144), dp(108)));
+            TextView title = label(playbackTitle, 22);
+            title.setGravity(Gravity.CENTER);
+            art.addView(title);
+            playback.addView(art, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+            addControls();
+            showControlsOnTouch(art);
+            opened.prepareAsync();
+        } else {
+            FileVideoTexture texture = new FileVideoTexture(context, opened, () -> {
+                if (media == opened) playbackFailed();
+            });
+            videoTexture = texture;
+            opened.setOnVideoSizeChangedListener((player, width, height) -> texture.setVideoSize(width, height));
+            playback.addView(texture, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+            addControls();
+            showControlsOnTouch(texture);
+        }
+    }
+
+    private void showControlsOnTouch(View content) {
+        content.setFocusableInTouchMode(true);
+        content.requestFocus();
+        content.setOnTouchListener((view, event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_UP && controller != null) controller.show();
+            return true;
+        });
+    }
+
+    private void addControls() {
         controller=new VideoControlsOverlay((android.app.Activity)context,new VideoControlsOverlay.Playback(){
-            public boolean playing(){return mediaReady&&video!=null&&video.isPlaying();}
+            public boolean playing(){return isPlaying();}
             public boolean completed(){return false;}
-            public String status(){return mediaReady?"":"正在加载视频";}
+            public String status(){return mediaReady?"":"正在加载" + playbackType.label;}
             public boolean loading(){return !mediaReady;}
-            public long duration(){return mediaReady&&video!=null?video.getDuration():0;}
-            public long position(){return mediaReady&&video!=null?video.getCurrentPosition():0;}
-            public void toggle(){if(mediaReady&&video!=null){if(video.isPlaying())video.pause();else video.start();}}
-            public void seek(long position){if(mediaReady&&video!=null)video.seekTo((int)Math.max(0,Math.min(video.getDuration()-1,position)));}
-            public String title(){return playbackTitle;}
+            public long duration(){return mediaReady ? (video != null ? video.getDuration() : media.getDuration()) : 0;}
+            public long position(){return mediaReady ? (video != null ? video.getCurrentPosition() : media.getCurrentPosition()) : 0;}
+            public void toggle(){togglePlayback();}
+            public void seek(long position){
+                if (!mediaReady) return;
+                int target = (int) Math.max(0, Math.min(duration() - 1, position));
+                if (video != null) video.seekTo(target); else media.seekTo(target);
+            }
+            public String title(){return playbackType == BrowserEntry.Type.MUSIC ? "" : playbackTitle;}
             public boolean speedSupported(){return false;}
             public float speed(){return 1f;}
             public void speed(float value){}
@@ -645,11 +722,23 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
             public void live(){}
         },context.getPackageManager().hasSystemFeature("android.hardware.type.television"));
         playback.addView(controller,new FrameLayout.LayoutParams(-1,-1));controller.show();
-        video.setOnTouchListener((view,event)->{if(event.getActionMasked()==MotionEvent.ACTION_UP&&controller!=null)controller.show();return true;});
-        video.setOnPreparedListener(player -> { if (video != null) { mediaReady=true;if(foreground){video.start();controller.show();}else{resume=true;controller.hide();} } });
-        video.setOnErrorListener((player, what, extra) -> { stopVideo(); status.setText("播放失败：请检查文件权限、SMB 连接及设备是否支持此视频编码"); return true; });
-        video.setOnCompletionListener(player -> stopVideo());
-        video.setVideoURI(uri); video.requestFocus();
+    }
+
+    private boolean isPlaying() { return mediaReady && (video != null ? video.isPlaying() : media.isPlaying()); }
+    private void startPrepared() { if (video != null) video.start(); else media.start(); }
+    private void pausePrepared() { if (video != null) video.pause(); else media.pause(); }
+    private void togglePlayback() {
+        if (mediaReady) { if (isPlaying()) pausePrepared(); else startPrepared(); }
+    }
+    private void prepared() {
+        mediaReady = true;
+        if (foreground) { startPrepared(); controller.show(); }
+        else { resume = true; controller.hide(); }
+    }
+    private void playbackFailed() {
+        String label = playbackType.label;
+        stopVideo();
+        status.setText(label + "播放失败，请检查文件权限、SMB 连接及设备支持的格式");
     }
     private void stopVideo() {
         pictureRequest++;
@@ -658,7 +747,9 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
         gallery=Collections.emptyList();
         resume = false;mediaReady=false;
         if (controller != null) { controller.hide(); controller = null; }
-        if (video != null) { video.stopPlayback(); video = null; }
+        if (video != null) { VideoView previous = video; video = null; previous.stopPlayback(); }
+        if (media != null) { MediaPlayer previous = media; media = null; previous.release(); }
+        if (videoTexture != null) { videoTexture.releaseOutput(); videoTexture = null; }
         if (playback != null) { root.removeView(playback); playback = null; }
         if (proxy != null) { proxy.close(); proxy = null; }
         if(libraryShell!=null)libraryShell.setVisibility(View.VISIBLE);
@@ -676,9 +767,14 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
     public void setActive(boolean active) {
         foreground=active;
         if(active){resumeAccess();queueVisiblePreviews();}else thumbnails.cancel();
-        if (video != null) {
-            if (!active) { resume = video.isPlaying(); video.pause();if(controller!=null)controller.hide(); }
-            else if (resume) { video.start(); resume = false; }
+        if (controller != null) {
+            if (!active) {
+                if (isPlaying()) { resume = true; pausePrepared(); }
+                controller.hide();
+            } else if (resume && mediaReady) {
+                resume = false;
+                startPrepared();
+            }
         }
     }
     public void update(long positionMs, boolean playing) {}

@@ -36,8 +36,8 @@ final class BrowserEntry implements Comparable<BrowserEntry> {
         if (VIDEO.matcher(lower).find()) return Type.VIDEO;
         return Type.UNKNOWN;
     }
-    static boolean previewable(Type type) {
-        return type == Type.IMAGE || type == Type.VIDEO;
+    static boolean isMedia(Type type) {
+        return type == Type.IMAGE || type == Type.VIDEO || type == Type.MUSIC;
     }
     public int compareTo(BrowserEntry other) {
         if (directory != other.directory) return directory ? -1 : 1;

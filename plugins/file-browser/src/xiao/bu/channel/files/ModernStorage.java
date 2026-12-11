@@ -117,7 +117,7 @@ final class ModernStorage {
             while (cursor.moveToNext()) {
                 String name = cursor.getString(1), mime = cursor.getString(2);
                 boolean dir = DocumentsContract.Document.MIME_TYPE_DIR.equals(mime);
-                if (dir || BrowserEntry.previewable(BrowserEntry.classify(name, mime)))
+                if (dir || BrowserEntry.isMedia(BrowserEntry.classify(name, mime)))
                     result.add(new BrowserEntry(name, DocumentsContract.buildDocumentUriUsingTree(tree, cursor.getString(0)).toString(), dir, 1, mime));
             }
         }

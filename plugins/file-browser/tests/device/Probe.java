@@ -81,17 +81,35 @@ public class Probe extends Instrumentation {
         });
         return visible[0];
     }
-    void previews()throws Exception {
-        File directory=new File(activity.getExternalFilesDir(null),"previews");
-        check(directory.isDirectory(),"isolated preview fixture is available");
+    private void openFixtureDirectory(String fixture)throws Exception {
+        File directory=new File(activity.getExternalFilesDir(null),fixture);
+        check(directory.isDirectory(),"isolated fixture is available: " + fixture);
         Class<?> entry=loader.loadClass("xiao.bu.channel.files.BrowserEntry");
         Constructor<?> constructor=entry.getDeclaredConstructor(String.class,String.class,boolean.class,int.class);
         constructor.setAccessible(true);
-        Object folder=constructor.newInstance("预览测试",directory.getAbsolutePath(),true,0);
+        Object folder=constructor.newInstance(fixture,directory.getAbsolutePath(),true,0);
         Method navigate=plugin.getClass().getDeclaredMethod("navigate",entry,boolean.class);
         navigate.setAccessible(true);
         ui(()->{try{navigate.invoke(plugin,folder,false);}catch(Exception error){throw new RuntimeException(error);}});
         loaded();
+    }
+    private void checkLocalMusic()throws Exception {
+        openFixtureDirectory("audio-test");
+        row("music-test.mp3");
+        waitFor("MP3 playback", () -> Boolean.TRUE.equals(field(plugin, "mediaReady")));
+        MediaPlayer music = (MediaPlayer) field(plugin, "media");
+        int before = music.getCurrentPosition();
+        waitFor("MP3 advances", () -> music.isPlaying() && music.getCurrentPosition() > before + 2000);
+        check(video() == null && music.getVideoWidth() == 0, "MP3 plays without allocating a video output");
+        remoteKey(KeyEvent.KEYCODE_DPAD_CENTER);
+        waitFor("remote pauses MP3", () -> !music.isPlaying());
+        remoteKey(KeyEvent.KEYCODE_DPAD_CENTER);
+        waitFor("remote resumes MP3", music::isPlaying);
+        back();
+        check(field(plugin, "media") == null, "Back releases the music player");
+    }
+    void previews()throws Exception {
+        openFixtureDirectory("previews");
         waitFor("picture thumbnail",()->showsThumbnail("photo-landscape.jpg"));
         waitFor("video thumbnail",()->showsThumbnail("video.mp4"));
         check(true,"local image and video thumbnails display decoded bitmaps");
@@ -318,6 +336,11 @@ public class Probe extends Instrumentation {
             check(Build.VERSION.SDK_INT>=14,"Android "+Build.VERSION.RELEASE+" / API "+Build.VERSION.SDK_INT);loaded();
             if (args.containsKey("rememberPassword")) { rememberPassword(args.getString("rememberPassword")); result = Activity.RESULT_OK; return; }
             if (args.containsKey("navigation")) { browseNavigation(args.getString("navigation")); result = Activity.RESULT_OK; return; }
+            if (Boolean.parseBoolean(args.getString("music"))) {
+                checkLocalMusic();
+                result = Activity.RESULT_OK;
+                return;
+            }
             if(Boolean.parseBoolean(args.getString("previews"))){previews();result=Activity.RESULT_OK;return;}
             if(Boolean.parseBoolean(args.getString("screenshots"))){
                 log("CAPTURE browser");Thread.sleep(2000);

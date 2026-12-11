@@ -59,7 +59,7 @@ public final class SmbSession implements Closeable {
             try {
                 for (SmbFile file : files) {
                     boolean directory = file.isDirectory(); String name = file.getName();
-                    if (directory || BrowserEntry.previewable(BrowserEntry.classify(name, null))) result.add(new BrowserEntry(name, file.getCanonicalPath(), directory, 2));
+                    if (directory || BrowserEntry.isMedia(BrowserEntry.classify(name, null))) result.add(new BrowserEntry(name, file.getCanonicalPath(), directory, 2));
                 }
             } finally { for (SmbFile file : files) file.close(); }
         }
