@@ -123,19 +123,28 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         }
     }
 
+    private enum HomeFailure { NONE, RETRYABLE, UNSUPPORTED }
+
     private static final class SiteHome {
         final BoxSource.Site site;
         final JSONArray categories, videos;
         final JSONObject filters;
         final String notice;
+        final HomeFailure failure;
         final long created = android.os.SystemClock.elapsedRealtime();
 
         SiteHome(BoxSource.Site site, JSONArray categories, JSONArray videos, JSONObject filters, String notice) {
+            this(site, categories, videos, filters, notice, HomeFailure.NONE);
+        }
+
+        SiteHome(BoxSource.Site site, JSONArray categories, JSONArray videos, JSONObject filters, String notice,
+                HomeFailure failure) {
             this.site = site;
             this.categories = categories;
             this.videos = videos;
             this.filters = filters;
             this.notice = notice;
+            this.failure = failure;
         }
     }
 
@@ -745,38 +754,31 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
             pending = homeLoads.submit(() -> {
                 JSONObject data;
                 String notice = "";
-                String errorNotice = null;
+                HomeFailure failure = HomeFailure.NONE;
+                boolean selected = false;
                 try {
                     session.select(site);
+                    selected = true;
                     data = session.home();
                 } catch (Exception | LinkageError error) {
-                    String compatibility = unsupportedAndroid(error);
-                    if (compatibility != null) {
-                        session.close();
-                        homeResults.post(() -> {
-                            if (disposed || generation != request) return;
-                            pendingHome = null;
-                            finishLoading();
-                            toast(compatibility);
-                        });
-                        return;
-                    }
+                    String compatibility = JavaSpider.incompatibleNativeAbi(error)
+                            ? "当前设备架构与此站点的爬虫不兼容" : unsupportedAndroid(error);
                     data = new JSONObject();
-                    notice = "首页加载失败，可尝试搜索";
-                    if (ICE_CREAM_SANDWICH) errorNotice = failureDetail(error, notice);
+                    if (compatibility != null) {
+                        notice = compatibility;
+                        failure = HomeFailure.UNSUPPORTED;
+                    } else {
+                        notice = failureDetail(error, selected ? "站点首页加载失败" : "站点爬虫初始化失败");
+                        failure = HomeFailure.RETRYABLE;
+                    }
                 }
                 if (Thread.currentThread().isInterrupted() || disposed) {
                     session.close();
                     return;
                 }
                 SiteHome model = new SiteHome(site, data.optJSONArray("class"), data.optJSONArray("list"),
-                        data.optJSONObject("filters"), notice);
-                String feedback = errorNotice;
-                homeResults.post(() -> {
-                    boolean current = !disposed && generation == request;
-                    finishHome(request, session, model);
-                    if (current && feedback != null) toast(feedback);
-                });
+                        data.optJSONObject("filters"), notice, failure);
+                homeResults.post(() -> finishHome(request, session, model));
             });
             showLoading("正在加载站点…");
         } catch (java.util.concurrent.RejectedExecutionException busy) {
@@ -880,7 +882,17 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                 }
                 if (model.notice.isEmpty()) message("站点暂无推荐影片");
                 if (categoryButtons.getChildCount() == 1) {
-                    primary = action(body, "搜索影片", () -> switchTab(Tab.SEARCH));
+                    LinearLayout options = container.getResources().getDisplayMetrics().widthPixels < ui.px(460)
+                            ? ui.vertical() : ui.horizontal();
+                    body.addView(options, new LinearLayout.LayoutParams(-1, -2));
+                    if (model.failure == HomeFailure.RETRYABLE)
+                        primary = action(options, "重试首页", () -> openSite(model.site));
+                    if (model.failure != HomeFailure.NONE) {
+                        Button switchSite = action(options, "切换分站", this::openHomeStations);
+                        if (primary == null) primary = switchSite;
+                    }
+                    Button search = action(options, "搜索影片", () -> switchTab(Tab.SEARCH));
+                    if (primary == null) primary = search;
                 }
             }
         });

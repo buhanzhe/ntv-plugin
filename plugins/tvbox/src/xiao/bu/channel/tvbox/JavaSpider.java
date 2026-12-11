@@ -23,6 +23,26 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 final class JavaSpider implements BoxSource.Spider, LocalSpiderProxy.Source {
+    static final class EmptyResponse extends IOException {
+        EmptyResponse() { super("站点接口返回空内容"); }
+    }
+
+    static boolean incompatibleNativeAbi(Throwable error) {
+        for (int depth = 0; error != null && depth < 8; depth++, error = error.getCause()) {
+            if (error instanceof NativeAbiMismatch) return true;
+            if (!(error instanceof UnsatisfiedLinkError) || error.getMessage() == null) continue;
+            String detail = error.getMessage().toLowerCase(java.util.Locale.US);
+            if (detail.contains("unexpected e_machine") || detail.contains("wrong elf class")
+                    || detail.contains("32-bit instead of 64-bit") || detail.contains("64-bit instead of 32-bit")
+                    || detail.contains("is for em_") && detail.contains("instead of em_")) return true;
+        }
+        return false;
+    }
+
+    static final class NativeAbiMismatch extends IOException {
+        NativeAbiMismatch(Throwable cause) { super("当前设备架构与此站点的爬虫不兼容", cause); }
+    }
+
     static final class Jars {
         private final Context context;
         private final BoxHttp http;
@@ -33,6 +53,7 @@ final class JavaSpider implements BoxSource.Spider, LocalSpiderProxy.Source {
             Loaded(DexClassLoader loader) { this.loader = loader; }
         }
         private final LruCache<String, Loaded> loaders = new LruCache<>(6);
+        private final LruCache<String, Long> incompatibleJars = new LruCache<>(6);
 
         Jars(Context context, BoxHttp http) { this.context = context; this.http = http; }
 
@@ -47,6 +68,9 @@ final class JavaSpider implements BoxSource.Spider, LocalSpiderProxy.Source {
         }
 
         synchronized JavaSpider open(BoxSource.Site site, String specification, String extend, boolean activate, BoxHttp transport) throws Exception {
+            Long incompatibleAt = incompatibleJars.get(specification);
+            if (incompatibleAt != null && android.os.SystemClock.elapsedRealtime() - incompatibleAt < 120000L)
+                throw new NativeAbiMismatch(null);
             LocalSpiderProxy proxy = proxy();
             Proxy.configure(proxy.url());
             Loaded cached = loaders.get(specification);
@@ -57,7 +81,13 @@ final class JavaSpider implements BoxSource.Spider, LocalSpiderProxy.Source {
                 File file = fetch(specification, transport);
                 if (Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException("爬虫加载已取消");
                 loader = new DexClassLoader(file.getPath(), file.getParent(), null, JavaSpider.class.getClassLoader());
-                initializeJar(loader, new SpiderApplication(context.getApplicationContext(), JavaSpider.class.getClassLoader()));
+                try {
+                    initializeJar(loader, new SpiderApplication(context.getApplicationContext(), JavaSpider.class.getClassLoader()));
+                } catch (Exception | LinkageError error) {
+                    if (!incompatibleNativeAbi(error)) throw error;
+                    incompatibleJars.put(specification, android.os.SystemClock.elapsedRealtime());
+                    throw new NativeAbiMismatch(error);
+                }
                 loaders.put(specification, new Loaded(loader));
             }
             String name = site.api.substring(4);
@@ -116,7 +146,7 @@ final class JavaSpider implements BoxSource.Spider, LocalSpiderProxy.Source {
                 if (target.isFile() && !target.getName().equals(SpiderJarCache.hash(target, "SHA-256") + ".jar")
                         && !target.delete()) throw new IOException("无法替换损坏的 CatVod 缓存");
                 if (!target.isFile() && (!temp.setReadOnly() || !temp.renameTo(target)))
-                    throw new IOException("无法保存 CatVod JAR");
+                    throw new IOException("无法保存站点爬虫缓存，请检查设备可用空间");
                 SpiderJarCache.remember(dir, specification, target.getName().replace(".jar", ""), md5,
                         System.currentTimeMillis());
                 return target;
@@ -136,6 +166,7 @@ final class JavaSpider implements BoxSource.Spider, LocalSpiderProxy.Source {
             closed = true;
             if (proxy != null) proxy.close();
             loaders.evictAll();
+            incompatibleJars.evictAll();
         }
     }
 
@@ -211,7 +242,7 @@ final class JavaSpider implements BoxSource.Spider, LocalSpiderProxy.Source {
         if ("action".equals(method) && !String.valueOf(result).trim().startsWith("{"))
             return new JSONObject().put("toast", String.valueOf(result));
         if (result == null || result.toString().trim().isEmpty())
-            throw new IOException("站点接口返回空内容");
+            throw new EmptyResponse();
         JSONObject value = new JSONObject(String.valueOf(result));
         if ("homeContent".equals(method)) musicPrepared = true;
         return value;

@@ -161,8 +161,24 @@ final class BoxSource implements Closeable {
     }
 
     JSONObject home() throws Exception {
-        return spider == null ? cms(null, null, null, 1)
-                : spider.invoke("homeContent", true);
+        if (spider == null) return cms(null, null, null, 1);
+        try {
+            return spider.invoke("homeContent", true);
+        } catch (JavaSpider.EmptyResponse | org.json.JSONException unavailable) {
+            if (!current.java() || Thread.currentThread().isInterrupted()) throw unavailable;
+            // CatVod exposes recommendations separately. A broken category response
+            // may leave that endpoint usable on the same initialized spider.
+            try {
+                JSONObject recommendations = spider.invoke("homeVideoContent");
+                JSONArray items = recommendations.optJSONArray("list");
+                if (items != null && items.length() > 0) return recommendations;
+            } catch (InterruptedException | java.io.InterruptedIOException cancelled) {
+                throw cancelled;
+            } catch (Exception ignored) {
+                // Keep the original home failure when the fallback has no usable result.
+            }
+            throw unavailable;
+        }
     }
 
     JSONObject recommendations() throws Exception {
