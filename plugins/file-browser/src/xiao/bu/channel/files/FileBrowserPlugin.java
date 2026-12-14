@@ -30,7 +30,7 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
     private Button accessButton;
     private Button[] discoveryTabs;
     private GridView devices;
-    private int playingSelection;
+    private int playingSelection = AdapterView.INVALID_POSITION;
     private final BrowserEntry[] homeSelection = new BrowserEntry[2];
     private LanScanner scanner;
     private TextView status, path;
@@ -115,7 +115,7 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
         button(actions, "选择视频", () -> this.host.chooseFiles(files -> {
             if (!disposed && files != null && files.length > 0) {
                 Uri uri = files[0];
-                play(null, uri, uri.getLastPathSegment(), BrowserEntry.Type.VIDEO);
+                play(null, uri, uri.getLastPathSegment(), BrowserEntry.Type.VIDEO, list.getSelectedItemPosition());
             }
         }, "video/*", false));
         button(actions, "上一级", () -> onBack());
@@ -138,8 +138,8 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
             BrowserEntry entry = entries.get(position);
             if (view instanceof FileUi.Card && !((FileUi.Card) view).isBoundTo(entry)) return;
             if (entry.directory) navigate(entry, true);
-            else if (entry.type == BrowserEntry.Type.IMAGE) openPicture(entry);
-            else play(entry);
+            else if (entry.type == BrowserEntry.Type.IMAGE) openPicture(entry, position);
+            else play(entry, position);
         });
         list.setOnScrollListener(new AbsListView.OnScrollListener(){
             public void onScrollStateChanged(AbsListView view,int state){queueVisiblePreviews();}
@@ -561,12 +561,12 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
         LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,dp(40));params.bottomMargin=dp(9);form.addView(input,params); return input;
     }
     private void closeForm() { cancelPermission();generation++; if (pending != null) pending.cancel(true); View modal = root.findViewWithTag("connection"); if (modal != null) root.removeView(modal); form = null;libraryShell.setVisibility(View.VISIBLE); list.requestFocus(); }
-    private void play(BrowserEntry entry) {
+    private void play(BrowserEntry entry, int position) {
         Uri uri = entry.kind == 2 ? null : entry.kind == 1 ? Uri.parse(entry.location) : Uri.fromFile(new File(entry.location));
-        play(entry.kind == 2 ? entry.location : null, uri, entry.name, entry.type);
+        play(entry.kind == 2 ? entry.location : null, uri, entry.name, entry.type, position);
     }
 
-    private void play(String smbPath, Uri uri, String title, BrowserEntry.Type type) {
+    private void play(String smbPath, Uri uri, String title, BrowserEntry.Type type, int position) {
         if (playback != null) stopVideo();
         playbackTitle = title == null ? type.label : title;
         playbackType = type;
@@ -575,28 +575,29 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
                 proxy = new MediaProxy(smb.source(smbPath));
                 uri = Uri.parse(proxy.url());
             }
-            openPlayback();
+            openPlayback(position);
             if (type == BrowserEntry.Type.MUSIC || FileVideoTexture.preferred(root)) startMedia(uri);
             else startVideo(uri);
         } catch (IOException | RuntimeException error) {
             playbackFailed();
         }
     }
-    private void openPlayback() {
+    private void openPlayback(int position) {
         thumbnails.cancel();
-        playingSelection=Math.max(0,list.getSelectedItemPosition());
-        libraryShell.setVisibility(View.GONE);
+        playingSelection = position;
+        // Keep the grid laid out while the player covers it so its scroll offset is retained.
+        libraryShell.setVisibility(View.INVISIBLE);
         playback = new FrameLayout(context);
         playback.setBackgroundColor(Color.BLACK);
         root.addView(playback, new FrameLayout.LayoutParams(-1,-1));
     }
 
-    private void openPicture(BrowserEntry entry) {
+    private void openPicture(BrowserEntry entry, int position) {
         ArrayList<BrowserEntry> photos = new ArrayList<>();
         for (BrowserEntry item : entries) if (item.type == BrowserEntry.Type.IMAGE) photos.add(item);
         int index = photos.indexOf(entry);
         gallery = index >= 0 ? photos : Collections.singletonList(entry);
-        openPlayback();
+        openPlayback(position);
         picture = new ImageView(context);
         picture.setScaleType(ImageView.ScaleType.FIT_CENTER);
         FrameLayout.LayoutParams imageLayout = new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER);
@@ -750,10 +751,19 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
         if (video != null) { VideoView previous = video; video = null; previous.stopPlayback(); }
         if (media != null) { MediaPlayer previous = media; media = null; previous.release(); }
         if (videoTexture != null) { videoTexture.releaseOutput(); videoTexture = null; }
+        boolean returnToLibrary = playback != null && !disposed;
         if (playback != null) { root.removeView(playback); playback = null; }
         if (proxy != null) { proxy.close(); proxy = null; }
-        if(libraryShell!=null)libraryShell.setVisibility(View.VISIBLE);
-        if (list != null) {list.requestFocus();list.setSelection(playingSelection);queueVisiblePreviews();}
+        if (returnToLibrary) {
+            libraryShell.setVisibility(View.VISIBLE);
+            list.requestFocus();
+            if (!list.isInTouchMode() && playingSelection >= 0 && playingSelection < list.getCount()
+                    && list.getSelectedItemPosition() != playingSelection) {
+                list.setSelection(playingSelection);
+            }
+            queueVisiblePreviews();
+        }
+        playingSelection = AdapterView.INVALID_POSITION;
     }
     public boolean onBack() {
         if (playback != null) { stopVideo(); return true; }

@@ -108,6 +108,74 @@ public class Probe extends Instrumentation {
         back();
         check(field(plugin, "media") == null, "Back releases the music player");
     }
+
+    private void playbackReturn() throws Exception {
+        File fixture = new File(activity.getExternalFilesDir(null), "playback-return");
+        final int target = 64;
+        check(new File(fixture, "064.mp4").isFile(), "short video fixture is available");
+        for (int i = 0; i < 96; i++) {
+            if (i != target) new File(fixture, String.format(Locale.US, "%03d.mp3", i)).createNewFile();
+        }
+        openFixtureDirectory("playback-return");
+        check(list().getCount() == 96, "directory contains several screens of media");
+        checkPlaybackReturn(target, false);
+        checkPlaybackReturn(target, true);
+    }
+
+    private void checkPlaybackReturn(int target, boolean touch) throws Exception {
+        GridView grid = list();
+        ui(() -> {
+            grid.requestFocusFromTouch();
+            grid.setSelection(touch ? target - grid.getNumColumns() : target);
+        });
+        waitForIdleSync();
+        if (touch) tap((View) field(plugin, "path"));
+        int[] viewport = new int[2];
+        View[] cards = new View[1];
+        ui(() -> {
+            viewport[0] = grid.getFirstVisiblePosition();
+            cards[0] = grid.getChildAt(target - viewport[0]);
+            if (viewport[0] <= 0 || cards[0] == null || grid.isInTouchMode() != touch)
+                throw new AssertionError("Expected a visible test clip in the middle of the grid, first="
+                        + viewport[0] + " touch=" + grid.isInTouchMode());
+            if (touch && target < viewport[0] + grid.getNumColumns())
+                throw new AssertionError("Expected to tap a card below the first visible row");
+            viewport[1] = grid.getChildAt(0).getTop();
+        });
+        String input = touch ? "Touch" : "DPAD";
+        if (touch) {
+            tap(cards[0]);
+        } else {
+            sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER);
+        }
+        waitFor(input + " video starts", () -> Boolean.TRUE.equals(field(plugin, "mediaReady")));
+        check("064.mp4".equals(field(plugin, "playbackTitle")), input + " opens the selected video");
+        waitFor(input + " natural playback completion", () -> field(plugin, "playback") == null);
+        waitForIdleSync();
+        check(!message().contains("播放失败"), input + " video completes without playback error");
+        ui(() -> {
+            int first = grid.getFirstVisiblePosition();
+            check(first == viewport[0] && grid.getChildAt(0).getTop() == viewport[1],
+                    input + " completion restores the grid viewport (first item " + viewport[0] + " -> " + first + ")");
+            check(touch ? grid.isInTouchMode() : grid.hasFocus() && grid.getSelectedItemPosition() == target,
+                    input + " completion preserves touch mode or the selected video focus");
+        });
+    }
+
+    private void tap(View view) {
+        int[] point = new int[2];
+        ui(() -> {
+            view.getLocationOnScreen(point);
+            point[0] += view.getWidth() / 2;
+            point[1] += view.getHeight() / 2;
+        });
+        long down = SystemClock.uptimeMillis();
+        for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
+            MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, point[0], point[1], 0);
+            try { sendPointerSync(event); } finally { event.recycle(); }
+        }
+        waitForIdleSync();
+    }
     void previews()throws Exception {
         openFixtureDirectory("previews");
         waitFor("picture thumbnail",()->showsThumbnail("photo-landscape.jpg"));
@@ -334,6 +402,7 @@ public class Probe extends Instrumentation {
                 public void chooseDirectory(android.webkit.ValueCallback<Uri[]> callback){callback.onReceiveValue(null);}
             });activity.setContentView(root);watchVideoCreation();}catch(Exception e){throw new RuntimeException(e);}});
             check(Build.VERSION.SDK_INT>=14,"Android "+Build.VERSION.RELEASE+" / API "+Build.VERSION.SDK_INT);loaded();
+            if (Boolean.parseBoolean(args.getString("playbackReturn"))) { playbackReturn(); result = Activity.RESULT_OK; return; }
             if (args.containsKey("rememberPassword")) { rememberPassword(args.getString("rememberPassword")); result = Activity.RESULT_OK; return; }
             if (args.containsKey("navigation")) { browseNavigation(args.getString("navigation")); result = Activity.RESULT_OK; return; }
             if (Boolean.parseBoolean(args.getString("music"))) {
