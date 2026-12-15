@@ -1,6 +1,6 @@
 # nTv 插件
 
-插件 JAR 和安装清单见 [Release](https://github.com/buhanzhe/ntv-plugin/releases/latest)。各包的系统要求、架构和 SHA-256 见 [plugins.json](https://github.com/buhanzhe/ntv-plugin/releases/latest/download/plugins.json)。
+频道插件通过 [Release](https://github.com/buhanzhe/ntv-plugin/releases/latest) 中的 JAR 地址导入。[plugins.json](https://github.com/buhanzhe/ntv-plugin/releases/latest/download/plugins.json) 仅列出 Python 运行时，供 nTv 按系统版本和 CPU 架构下载并校验。
 
 [文件浏览](plugins/file-browser/README.md) · [TVBox](plugins/tvbox/README.md) · [BL](plugins/bl/README.md) · [Python](plugins/python/README.md) · [TVBus](plugins/tvbus/README.md)
 

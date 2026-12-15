@@ -48,7 +48,7 @@ ntv-plugin://local/tvbox.jar?url=https%3A%2F%2Fexample.org%2Fconfig.json
 ntv-plugin://local/bl.jar
 ```
 
-也可以使用 HTTPS JAR，并在频道地址同时传入 `sha256` 和 `url`。发布包的 SHA-256 在 [plugins.json](https://github.com/buhanzhe/ntv-plugin/releases/latest/download/plugins.json) 中。
+也可以使用 HTTPS JAR，并在频道地址同时传入 `sha256` 和 `url`。可在 [Release](https://github.com/buhanzhe/ntv-plugin/releases/latest) 的附件列表中查看对应 JAR 的 SHA-256。
 
 ```text
 https://example.org/tvbox.jar?sha256=<SHA-256>&url=<编码后的配置地址>

@@ -1,4 +1,4 @@
-"""Collect nTv plugin JARs and their installation catalog."""
+"""Collect all nTv release JARs and generate the Python runtime catalog."""
 import argparse
 import hashlib
 import json
@@ -69,7 +69,7 @@ def prepare(tag, output):
                 raise ValueError(f"Repeated release filename: {path.name}")
             assets[path.name] = path
             versions.append(item)
-        if versions:
+        if kind == "python" and versions:
             catalog.append({"id": plugin, "name": name, "kind": kind, "artifacts": versions})
     for filename, source in assets.items():
         shutil.copyfile(source, output / filename)

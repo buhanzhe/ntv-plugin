@@ -13,28 +13,32 @@ SPEC.loader.exec_module(RELEASE)
 
 
 class ReleaseTest(unittest.TestCase):
-    def test_plugin_only_bundle(self):
+    def test_all_jars_are_published_but_only_python_is_cataloged(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "release"
             RELEASE.prepare("v9.9.9", output)
             catalog = json.loads((output / "plugins.json").read_text(encoding="utf-8"))
-            expected_plugins = {"file-browser", "tvbox", "python", "bl"}
+            self.assertEqual(catalog["schema"], 1)
+            self.assertEqual(catalog["release"], "v9.9.9")
             expected = {"file-browser.jar", "tvbox.jar", "python-arm32.jar", "python-arm64.jar",
                         "bl.jar", "plugins.json"}
             if (ROOT / "plugins/tvbus/dist/tvbus.jar").is_file():
-                expected_plugins.add("tvbus")
                 expected.add("tvbus.jar")
-            self.assertEqual({p["id"] for p in catalog["plugins"]}, expected_plugins)
+            self.assertEqual([(p["id"], p["kind"]) for p in catalog["plugins"]], [("python", "python")])
             self.assertEqual({p.name for p in output.iterdir()}, expected)
-            listed = set()
+            runtime_abis = {"python-arm32.jar": "armeabi-v7a", "python-arm64.jar": "arm64-v8a"}
+            listed = []
             for plugin in catalog["plugins"]:
                 for artifact in plugin["artifacts"]:
-                    listed.add(artifact["file"])
+                    name = artifact["file"]
+                    listed.append(name)
+                    self.assertEqual(artifact["abis"], [runtime_abis[name]])
+                    self.assertEqual(artifact["url"], f"{RELEASE.RELEASES}download/v9.9.9/{name}")
                     data = (output / artifact["file"]).read_bytes()
                     self.assertEqual(len(data), artifact["bytes"])
                     self.assertEqual(hashlib.sha256(data).hexdigest(), artifact["sha256"])
                     self.assertEqual(hashlib.md5(data).hexdigest(), artifact["md5"])
-            self.assertEqual(listed, expected - {"plugins.json"})
+            self.assertCountEqual(listed, runtime_abis.keys())
 
     def test_nonempty_output_is_rejected_without_modifying_files(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -3,40 +3,6 @@
   "release": "v1.1.0",
   "plugins": [
     {
-      "id": "file-browser",
-      "name": "文件浏览",
-      "kind": "channel",
-      "artifacts": [
-        {
-          "file": "file-browser.jar",
-          "url": "https://github.com/buhanzhe/ntv-plugin/releases/download/v1.1.0/file-browser.jar",
-          "sha256": "334aa9f9f9389292ff20f30d16a7b32039eae03b3f2992e5cbc85e65cbd897a3",
-          "md5": "61136807d3475c498dcf490beb339d33",
-          "bytes": 405209,
-          "version": "11",
-          "minSdk": 14,
-          "abis": []
-        }
-      ]
-    },
-    {
-      "id": "tvbox",
-      "name": "TVBox",
-      "kind": "channel",
-      "artifacts": [
-        {
-          "file": "tvbox.jar",
-          "url": "https://github.com/buhanzhe/ntv-plugin/releases/download/v1.1.0/tvbox.jar",
-          "sha256": "751d7355f9f9afae3e221db981fc561b520535c086251ddd7a3aef08d1fc62a6",
-          "md5": "5e576b88c5eb384d15b5f721f77f1d3d",
-          "bytes": 3786444,
-          "version": "14",
-          "minSdk": 14,
-          "abis": []
-        }
-      ]
-    },
-    {
       "id": "python",
       "name": "Python 运行时",
       "kind": "python",
@@ -66,23 +32,6 @@
             "arm64-v8a"
           ],
           "pythonVersion": "3.14.8"
-        }
-      ]
-    },
-    {
-      "id": "bl",
-      "name": "BL 哔哩哔哩",
-      "kind": "channel",
-      "artifacts": [
-        {
-          "file": "bl.jar",
-          "url": "https://github.com/buhanzhe/ntv-plugin/releases/download/v1.1.0/bl.jar",
-          "sha256": "e442444512c1dfd8a3ffe82cd597f4879dbc2f2474ecf3c6e7e570202c00024e",
-          "md5": "135a81e7cba0aff82a3540c7d14f06f9",
-          "bytes": 724099,
-          "version": "28",
-          "minSdk": 14,
-          "abis": []
         }
       ]
     }
