@@ -73,7 +73,7 @@ with zipfile.ZipFile(jar,'w',compression=zipfile.ZIP_DEFLATED) as z:
     for f in sorted((here/'assets').rglob('*')):
         if f.is_file() and f.suffix!='.webp':entry('assets/'+f.relative_to(here/'assets').as_posix(),f.read_bytes())
     for name in ['NOTICE','LICENSE-newBV','LICENSE-ZXing','LICENSE-ExoPlayer','LICENSE-jFLAC']:
-        if (here/name).exists():entry(name,(here/name).read_bytes())
+        if (here/name).exists():entry(name,(here/name).read_bytes().replace(b'\r\n',b'\n'))
 sha=hashlib.sha256(jar.read_bytes()).hexdigest()
 (dist/'bl.sha256').write_bytes((sha+'\n').encode('ascii'))
 url='https://raw.githubusercontent.com/buhanzhe/ntv-plugin/main/plugins/bl/dist/bl.jar'

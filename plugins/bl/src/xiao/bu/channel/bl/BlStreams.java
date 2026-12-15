@@ -76,6 +76,21 @@ final class BlStreams {
         return new ArrayList<>(result);
     }
 
+    // The system player needs one muxed URL. DASH-only grades and the source
+    // dimensions do not establish that an equivalent MP4 is available.
+    static List<Integer> progressiveQualities(JSONObject data){
+        SortedSet<Integer> result=new TreeSet<>(Collections.reverseOrder());
+        JSONArray accepted=BlApi.array(data,"accept_quality");
+        for(int i=0;i<accepted.length();i++){
+            int q=accepted.optInt(i);
+            if(q>0&&q<QUALITY_HDR)result.add(q);
+        }
+        int current=data==null?0:data.optInt("quality");
+        if(!result.isEmpty()&&current>0&&current<QUALITY_HDR&&BlApi.array(data,"durl").length()>0)
+            result.add(current);
+        return new ArrayList<>(result);
+    }
+
     static JSONArray select(JSONObject data,int quality,String codec,int audioId)throws JSONException{
         JSONObject dash=data.optJSONObject("dash");
         if(dash!=null){

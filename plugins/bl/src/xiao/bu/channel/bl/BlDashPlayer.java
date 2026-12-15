@@ -51,7 +51,14 @@ final class BlDashPlayer extends AbstractMediaPlayer {
         for(int i=0;i<Math.min(8,audioBackups.length());i++){String url=audioBackups.optString(i);if(!url.isEmpty()&&!audioAlternatives.contains(url))audioAlternatives.add(url);}
         int videoBuffer=uhd?uhdBufferTarget(context,videoBitrate):BUFFER_TARGET_BYTES;
         boolean longerBuffer=videoBuffer>BUFFER_TARGET_BYTES;
-        DefaultLoadControl load=new DefaultLoadControl(allocator,longerBuffer?4000:2000,10000,
+        int maxBufferMs=10000;
+        // On low-RAM KitKat, fetching a full ten seconds at once can stall the
+        // decoder during heap growth. Keep the startup and rebuffer thresholds.
+        if(android.os.Build.VERSION.SDK_INT==19&&!uhd){
+            ActivityManager memory=(ActivityManager)context.getSystemService(Context.ACTIVITY_SERVICE);
+            if(memory!=null&&memory.getMemoryClass()<=96)maxBufferMs=6000;
+        }
+        DefaultLoadControl load=new DefaultLoadControl(allocator,longerBuffer?4000:2000,maxBufferMs,
                 longerBuffer?750:500,longerBuffer?2000:1000,videoBuffer,false);
         audioRenderers=new BlAudioRenderers(context,allowPassthrough,uhd?declaredFps:0f);
         player=ExoPlayerFactory.newSimpleInstance(context,audioRenderers,new DefaultTrackSelector(),load);
@@ -170,12 +177,17 @@ final class BlDashPlayer extends AbstractMediaPlayer {
         ExoPlaybackException error=(ExoPlaybackException)lastFailure;
         return error.type==ExoPlaybackException.TYPE_SOURCE&&error.getSourceException() instanceof TrackReadFailure;
     }
-    public void prepareAsync(){
+    public void prepareAsync(){prepareAt(0);}
+    void prepareAt(long positionMs){
         DataSource.Factory transport=()->new SharedSource(api,loads,cancelled,preferred,source,audio,videoAlternatives,audioAlternatives,diskBuffer,mediaBytes);
         ExtractorMediaSource.Factory media=new ExtractorMediaSource.Factory(transport)
                 .setContinueLoadingCheckIntervalBytes(LOADING_CHECK_BYTES);
         ExtractorMediaSource video=media.createMediaSource(Uri.parse(source));
-        player.prepare(audio.isEmpty()?video:new MergingMediaSource(video,media.createMediaSource(Uri.parse(audio))));
+        // Start both tracks at the requested position. Waiting until READY to seek
+        // loads the opening segment and exposes its first frame during a quality switch.
+        if(positionMs>0)player.seekTo(positionMs);
+        player.prepare(audio.isEmpty()?video:new MergingMediaSource(video,media.createMediaSource(Uri.parse(audio))),
+                positionMs<=0,true);
     }
     public void start(){player.setPlayWhenReady(true);}public void stop(){player.stop();}public void pause(){player.setPlayWhenReady(false);}public boolean isPlaying(){return player.getPlayWhenReady()&&player.getPlaybackState()==Player.STATE_READY;}
     public void seekTo(long at){resetFrameSample();player.seekTo(at);}public long getCurrentPosition(){return player.getCurrentPosition();}public long getDuration(){long value=player.getDuration();return value==C.TIME_UNSET?0:value;}
