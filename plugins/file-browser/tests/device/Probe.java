@@ -55,6 +55,24 @@ public class Probe extends Instrumentation {
         if(view instanceof ViewGroup){ViewGroup g=(ViewGroup)view;for(int i=0;i<g.getChildCount();i++){Button b=button(g.getChildAt(i),text);if(b!=null)return b;}}
         return null;
     }
+    ViewGroup smbForm(String address, String user, String password, String domain) throws Exception {
+        Method open = plugin.getClass().getDeclaredMethod("connectForm");
+        open.setAccessible(true);
+        open.invoke(plugin);
+        ViewGroup form = (ViewGroup) field(plugin,"form");
+        ((EditText)form.findViewWithTag("smb-address")).setText(address);
+        View secret = form.findViewWithTag("smb-password");
+        if (user.isEmpty()) {
+            check(!secret.isShown(),"guest access does not prompt for credentials");
+        } else {
+            Button toggle = button(form,"账号设置");
+            if (toggle != null) toggle.performClick();
+            ((EditText)form.findViewWithTag("smb-user")).setText(user);
+            ((EditText)secret).setText(password);
+            ((EditText)form.findViewWithTag("smb-domain")).setText(domain);
+        }
+        return form;
+    }
     void click(String title) { ui(()->{Button b=button(root,title);if(b==null)throw new AssertionError("Missing button "+title);b.performClick();}); }
     GridView list()throws Exception{return (GridView)field(plugin,"list");}
     String message()throws Exception{return ((TextView)field(plugin,"status")).getText().toString();}
@@ -307,8 +325,9 @@ public class Probe extends Instrumentation {
         click("SMB");
         click("手动连接");
         LinearLayout form = (LinearLayout) field(plugin, "form");
-        EditText address = (EditText) form.getChildAt(2), user = (EditText) form.getChildAt(3);
-        EditText password = (EditText) form.getChildAt(4), domain = (EditText) form.getChildAt(5);
+        click("账号设置");
+        EditText address = (EditText) form.findViewWithTag("smb-address"), user = (EditText) form.findViewWithTag("smb-user");
+        EditText password = (EditText) form.findViewWithTag("smb-password"), domain = (EditText) form.findViewWithTag("smb-domain");
         CheckBox remember = (CheckBox) button(form, "记住密码");
         check(remember != null, "remember password control is available");
 
@@ -318,7 +337,7 @@ public class Probe extends Instrumentation {
             setInTouchMode(false);
             waitFor("connection form ready for remote input", () -> remember.getWidth() > 0 && root.hasWindowFocus());
             ui(() -> { if (!domain.requestFocus()) throw new AssertionError("Domain field could not receive focus"); });
-            remoteKey(KeyEvent.KEYCODE_DPAD_DOWN);
+            remoteKey(KeyEvent.KEYCODE_DPAD_RIGHT);
             check(root.findFocus() == remember, "remote reaches Remember password from the domain field");
             remoteKey(KeyEvent.KEYCODE_DPAD_CENTER);
             check(remember.isChecked(), "remote toggles Remember password");
@@ -361,6 +380,7 @@ public class Probe extends Instrumentation {
         check(list().getCount() > 0, "remembered password opens the authenticated share without typing");
         click("SMB");
         click("手动连接");
+        click("账号设置");
         CheckBox savedRemember = (CheckBox) button((View) field(plugin, "form"), "记住密码");
         ui(() -> savedRemember.requestFocus());
         remoteKey(KeyEvent.KEYCODE_DPAD_CENTER);
@@ -430,19 +450,26 @@ public class Probe extends Instrumentation {
             if(Boolean.parseBoolean(args.getString("localOnly"))){result=Activity.RESULT_OK;return;}
             if(Boolean.parseBoolean(args.getString("perf")))performance();
             boolean skipScan=Boolean.parseBoolean(args.getString("skipScan"));
-            if(skipScan){ui(()->{try{Method method=plugin.getClass().getDeclaredMethod("connectForm",String.class,boolean.class);method.setAccessible(true);method.invoke(plugin,args.getString("smb"),false);}catch(Exception e){throw new RuntimeException(e);}});}else{
-            click("SMB");
-            waitFor("LAN scan",()->{LinearLayout scan=(LinearLayout)field(plugin,"discovery");return scan!=null&&((TextView)scan.findViewWithTag("scan-status")).getText().toString().contains("扫描完成");});
-            ui(()->{try{LinearLayout scan=(LinearLayout)field(plugin,"discovery");GridView devices=(GridView)scan.findViewWithTag("scan-devices");
-                int found=-1;for(int i=0;i<devices.getCount();i++)if(devices.getAdapter().getItem(i).equals(args.getString("scanHost")))found=i;
-                check(found>=0,"automatic LAN discovery found fixture host");
-                devices.performItemClick(null,found,found);
-            }catch(Exception e){throw new RuntimeException(e);}});
+            if (!skipScan) {
+                click("SMB");
+                waitFor("LAN scan",()->{LinearLayout scan=(LinearLayout)field(plugin,"discovery");return scan!=null&&((TextView)scan.findViewWithTag("scan-status")).getText().toString().contains("扫描完成");});
+                ui(()->{try{
+                    LinearLayout scan=(LinearLayout)field(plugin,"discovery");
+                    GridView devices=(GridView)scan.findViewWithTag("scan-devices");
+                    int found=-1;
+                    for(int i=0;i<devices.getCount();i++) {
+                        java.net.URI uri=java.net.URI.create(String.valueOf(devices.getAdapter().getItem(i)));
+                        if(args.getString("scanHost").equals(uri.getHost())) found=i;
+                    }
+                    check(found>=0,"automatic LAN discovery found fixture host");
+                    devices.performItemClick(null,found,found);
+                    check(field(plugin,"form")==null,"choosing a host never opens the account form");
+                    ((ChannelPlugin.NativePage)plugin).onBack();
+                }catch(Exception e){throw new RuntimeException(e);}});
             }
-            ui(()->{try{LinearLayout form=(LinearLayout)field(plugin,"form");ArrayList<EditText> inputs=new ArrayList<>();for(int i=0;i<form.getChildCount();i++)if(form.getChildAt(i) instanceof EditText)inputs.add((EditText)form.getChildAt(i));
-                if(!skipScan)check(inputs.get(1).getText().length()==0&&inputs.get(2).getText().length()==0,"discovered device automatically tries password-free credentials");
+            ui(()->{try{
                 boolean guest=Boolean.parseBoolean(args.getString("guest"));
-                inputs.get(0).setText(args.getString("smb"));inputs.get(1).setText(guest?"":"viewer");inputs.get(2).setText(guest?"":"test-password");
+                smbForm(args.getString("smb"),guest?"":"viewer",guest?"":"test-password","");
             }catch(Exception e){throw new RuntimeException(e);}});
             click("连接");waitFor("SMB connection",()->{java.util.concurrent.Future<?> job=(java.util.concurrent.Future<?>)field(plugin,"pending");if(job.isDone())job.get();if(message().contains("失败"))throw new AssertionError(message());return field(plugin,"form")==null;});check(true,"SMB connection form accepted");loaded();row("电影 sample.mp4");playback("smb");
             Object proxy=field(plugin,"proxy");String proxyUrl=(String)proxy.getClass().getMethod("url").invoke(proxy);

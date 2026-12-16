@@ -17,12 +17,11 @@ import xiao.bu.tv.jar.ChannelPlugin;
 public final class SmbProbe extends Probe {
     void connect(String address,String user,String password,boolean automatic)throws Exception {
         ui(()->{try{
-            java.lang.reflect.Method method=plugin.getClass().getDeclaredMethod("connectForm",String.class,boolean.class);method.setAccessible(true);method.invoke(plugin,address,automatic);
-            if(!automatic){LinearLayout form=(LinearLayout)field(plugin,"form");ArrayList<EditText> inputs=new ArrayList<>();
-                for(int i=0;i<form.getChildCount();i++)if(form.getChildAt(i) instanceof EditText)inputs.add((EditText)form.getChildAt(i));
-                inputs.get(0).setText(address);inputs.get(1).setText(user);inputs.get(2).setText(password);inputs.get(3).setText("WORKGROUP");
-                ((android.view.inputmethod.InputMethodManager)activity.getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(),0);Button submit=button(form,"连接");if(!submit.requestFocusFromTouch())throw new AssertionError("Connect button focus");
-            }
+            ViewGroup form=smbForm(address,user,password,"WORKGROUP");
+            ((android.view.inputmethod.InputMethodManager)activity.getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(),0);
+            Button submit=button(form,"连接");
+            if (automatic) submit.performClick();
+            else if(!submit.requestFocusFromTouch())throw new AssertionError("Connect button focus");
         }catch(Exception error){throw new RuntimeException(error);}});
         if(!automatic){waitForIdleSync();Thread.sleep(150);sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER);}
         if(Build.VERSION.SDK_INT>=37&&activity.getApplicationInfo().targetSdkVersion>=37&&activity.checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK")!=0){if(Boolean.parseBoolean(args.getString("denyNetwork"))){boolean denied=SystemUi.pressUnless(this,()->activity.checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK")==0,"com.android.permissioncontroller:id/permission_deny_button");if(denied){waitFor("network denial return",()->!((Boolean)field(plugin,"networkPermissionPending")));check(field(plugin,"smb")==null&&field(plugin,"form")!=null,"denied local network permission keeps recoverable form");waitFor("network access prompt",()->field(plugin,"accessShell")!=null);ui(()->button((View)uncheckedAccess(),"允许访问").requestFocusFromTouch());waitForIdleSync();sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER);}}

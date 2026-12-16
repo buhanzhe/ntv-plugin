@@ -21,6 +21,7 @@ import xiao.bu.channel.files.crypto.bc.crypto.params.KeyParameter;
 final class SmbLogins {
     private static final Charset UTF8 = Charset.forName("UTF-8");
     private static final String PREFIX = "smb-login-v1:";
+    private static final String HISTORY = "smb-recent-v1";
     private static final String PRIVATE_KEY = "key-v1";
     private final Context context;
     private final SharedPreferences prefs;
@@ -28,6 +29,44 @@ final class SmbLogins {
     SmbLogins(Context context, SharedPreferences prefs) {
         this.context = context.getApplicationContext();
         this.prefs = prefs;
+    }
+
+    java.util.List<String> recent() {
+        String history = prefs.getString(HISTORY, null);
+        if (history == null) {
+            // Older versions stored guest access only in "address" and one login per server.
+            history = "";
+            for (String key : prefs.getAll().keySet()) {
+                if (!key.startsWith(PREFIX)) continue;
+                try {
+                    Login login = new Login(key, prefs.getString(key, ""));
+                    if (key.equals(PREFIX + SmbAddress.server(login.address)))
+                        history = SmbHistory.encode(login.address, history);
+                } catch (Exception ignored) {}
+            }
+            history = SmbHistory.encode(prefs.getString("address", ""), history);
+            prefs.edit().putString(HISTORY, history).apply();
+        }
+        return SmbHistory.recent("", history);
+    }
+
+    void rememberLocation(SharedPreferences.Editor edit, String address) {
+        edit.putString(HISTORY, SmbHistory.encode(address, prefs.getString(HISTORY, "")));
+        edit.putString("address", address);
+    }
+
+    void forgetLocation(String address) {
+        java.util.List<String> items = recent();
+        if (!items.remove(address)) return;
+        SharedPreferences.Editor edit = prefs.edit();
+        edit.putString(HISTORY, android.text.TextUtils.join("\n", items));
+        if (address.equals(prefs.getString("address", ""))) {
+            if (items.isEmpty()) edit.remove("address");
+            else edit.putString("address", items.get(0));
+        }
+        Login login = find(address);
+        if (login != null) edit.remove(login.key);
+        edit.apply();
     }
 
     static final class Login {
