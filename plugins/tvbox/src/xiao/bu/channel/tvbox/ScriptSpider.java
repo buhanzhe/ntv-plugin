@@ -42,7 +42,10 @@ final class ScriptSpider {
         }
 
         public JSONObject invoke(String method, Object... args) throws Exception {
-            return host.python(request(method).put("args", new JSONArray(java.util.Arrays.asList(args))));
+            JSONObject data = host.python(request(method).put("args", new JSONArray(java.util.Arrays.asList(args))));
+            PythonResult.check(method, data);
+            if ("homeContent".equals(method)) PythonResult.normalizeFilters(data);
+            return data;
         }
 
         String playbackUrl(String text, String query) {

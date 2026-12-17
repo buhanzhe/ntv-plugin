@@ -14,4 +14,4 @@ BL 哔哩哔哩,https://raw.githubusercontent.com/buhanzhe/ntv-plugin/latest/plu
 
 使用 TVBox 时，请自行提供配置地址。
 
-发布打包使用 `python scripts/prepare_release.py v1.1.1 --output release`，输出目录须为空。正式发布时将 `latest` 分支快进到与版本标签相同的提交，并核对 Raw 文件与 Release 附件的校验值。
+发布打包使用 `python scripts/prepare_release.py v1.1.2 --output release`，输出目录须为空。正式发布时将 `latest` 分支快进到与版本标签相同的提交，并核对 Raw 文件与 Release 附件的校验值。

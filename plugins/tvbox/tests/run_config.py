@@ -16,6 +16,7 @@ out = deps.parent / "config-tests"
 out.mkdir(parents=True, exist_ok=True)
 sources = [
     root / "plugins/tvbox/src/xiao/bu/channel/tvbox/BoxConfig.java",
+    root / "plugins/tvbox/src/xiao/bu/channel/tvbox/PythonResult.java",
     tests / "config-stubs/android/util/Base64.java",
     tests / "BoxConfigTest.java",
 ]

@@ -797,7 +797,9 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                         "站点首页加载超时，可重试或切换分站", HomeFailure.RETRYABLE);
                 show(homeScreen(timeout), false);
             };
-            main.postDelayed(homeTimeout, 25000);
+            // A cold Python run can include a verified runtime update, extraction,
+            // spider initialization and multiple category requests on old TVs.
+            main.postDelayed(homeTimeout, site.python() ? 90000L : 25000L);
         } catch (java.util.concurrent.RejectedExecutionException busy) {
             pendingHome = null;
             session.close();
@@ -846,12 +848,17 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         int tasks=(base.site.java()||!base.site.executable())&&base.categories!=null&&base.categories.length()>0?2:1;int[] remaining={tasks};
         message("正在获取推荐，可先浏览分类或搜索");
         for(int kind=0;kind<tasks;kind++){
-            int operation=kind;BoxSource session=source.fork();recommendationSessions.add(session);
-            try{recommendationJobs.add(recommendations.submit(()->{
+            // Python calls are serialized by the runtime. Queue behind adoptHome
+            // on the browsing worker instead of downloading and initializing twice.
+            boolean adopted = base.site.python();
+            int operation=kind;BoxSource session=adopted ? source : source.fork();
+            if (!adopted) recommendationSessions.add(session);
+            try{recommendationJobs.add((adopted ? worker : recommendations).submit(()->{
                 JSONArray result=null;String notice="",cacheKey="";JSONObject cachedPage=null;
                 try{
-                    session.select(base.site);boolean[] prepared={base.site.javascript()||base.site.python()};
-                    if(prepared[0])result=session.home().optJSONArray("list");
+                    boolean ready = adopted && session.selected(base.site);
+                    session.select(base.site);boolean[] prepared={base.site.javascript()||adopted};
+                    if(prepared[0] && !ready)result=session.home().optJSONArray("list");
                     if(!hasVideos(result)&&operation==0)result=probeHome(session,false,"",new JSONObject(),prepared).optJSONArray("list");
                     if(!hasVideos(result)&&(operation==1||tasks==1&&base.categories!=null))for(int i=0;i<Math.min(2,base.categories.length());i++){
                         if(Thread.currentThread().isInterrupted())break;JSONObject category=base.categories.optJSONObject(i);if(category==null||category.optString("type_id").isEmpty())continue;
@@ -861,7 +868,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                         if(hasVideos(result)){cachedPage=data;cacheKey=siteKey(base.site)+"\n"+id+"\n1\n"+values;notice="分类 · "+category.optString("type_name",id);break;}
                     }
                 }catch(Exception|LinkageError ignored){}
-                finally{recommendationSessions.remove(session);session.close();}
+                finally{if(!adopted){recommendationSessions.remove(session);session.close();}}
                 JSONArray items=result;String info=notice,key=cacheKey;
                 String copy = cachedPage == null ? null : BoxDataCache.encode(cachedPage);
                 main.post(()->{
@@ -869,7 +876,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                     if(hasVideos(items)){if(copy!=null)pages.putEncoded(key,copy);SiteHome complete=new SiteHome(base.site,base.categories,items,base.filters,info);homes.put(siteKey(base.site),complete);currentSite=complete;cancelRecommendations();show(homeScreen(complete),false);}
                     else if(--remaining[0]==0)message("站点未返回推荐，可选择分类或搜索");
                 });
-            }));}catch(java.util.concurrent.RejectedExecutionException busy){recommendationSessions.remove(session);session.close();if(--remaining[0]==0)message("可先选择分类或搜索");}
+            }));}catch(java.util.concurrent.RejectedExecutionException busy){if(!adopted){recommendationSessions.remove(session);session.close();}if(--remaining[0]==0)message("可先选择分类或搜索");}
         }
     }
     private static JSONObject initialFilters(String category,JSONObject definitions)throws Exception{

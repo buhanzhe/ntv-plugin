@@ -2,6 +2,7 @@ package xiao.bu.channel.tvbox;
 
 import java.io.IOException;
 import java.util.Base64;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 public final class BoxConfigTest {
@@ -30,6 +31,34 @@ public final class BoxConfigTest {
     }
 
     public static void main(String[] args) throws Exception {
+        JSONObject missing = new JSONObject().put("class", new JSONArray())
+                .put("error", "缺少 pycryptodome https://invalid.example/?token=secret");
+        try {
+            PythonResult.check("homeContent", missing);
+            throw new AssertionError("Missing Python dependency reported as an empty home");
+        } catch (IOException expected) {
+            if (!expected.getMessage().contains("加密组件") || expected.getMessage().contains("secret"))
+                throw new AssertionError("Expected a safe dependency hint");
+        }
+        PythonResult.check("homeContent", missing.put("class", new JSONArray().put("电影")));
+        PythonResult.check("categoryContent", new JSONObject().put("error", false));
+        PythonResult.check("playerContent", new JSONObject().put("error", "warning")
+                .put("url", "https://example.test/m3u8/123?auth_key=test").put("parse", 0));
+        JSONArray fields = new JSONArray();
+        for (String k : new String[]{"class", "year", "lang", "area", "order"}) {
+            fields.put(new JSONObject().put("key", k).put("value",
+                    new JSONArray().put(new JSONObject().put("v", "first"))));
+        }
+        fields.getJSONObject(3).put("init", "first");
+        JSONObject home = new JSONObject().put("filters", new JSONObject().put("20", fields));
+        PythonResult.normalizeFilters(home);
+        PythonResult.normalizeFilters(home);
+        for (int i = 0; i < fields.length(); i++) {
+            JSONArray options = fields.getJSONObject(i).getJSONArray("value");
+            if (options.length() != (i < 3 ? 2 : 1)
+                    || !options.getJSONObject(0).getString("v").equals(i < 3 ? "" : "first"))
+                throw new AssertionError("Unexpected default for filter " + i);
+        }
         if (decode("\ufeff { \"sites\": [] }").getJSONArray("sites").length() != 0)
             throw new AssertionError("Plain JSON with UTF-8 BOM");
         if (!decode(wrap("{\"sites\":[{\"key\":\"cms\"}]}"))

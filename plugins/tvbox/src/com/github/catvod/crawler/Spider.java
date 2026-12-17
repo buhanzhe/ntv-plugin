@@ -13,6 +13,9 @@ public abstract class Spider {
     public String siteKey;
     private Context context;
 
+    // Some external spiders link this exact static method during Init.
+    public static okhttp3.Dns safeDns() { return okhttp3.Dns.SYSTEM; }
+
     public final void attach(Context value) { context = value; }
     public Activity getActivity() { return context instanceof Activity ? (Activity)context : null; }
     public void init(Context context) throws Exception { }

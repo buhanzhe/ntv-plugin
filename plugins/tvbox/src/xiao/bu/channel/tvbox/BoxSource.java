@@ -148,6 +148,8 @@ final class BoxSource implements Closeable {
         return resource(parts[0].trim()) + (parts.length == 2 ? ";md5;" + parts[1].trim() : "");
     }
 
+    boolean selected(Site site) { return current == site && spider != null; }
+
     void select(Site site) throws Exception {
         if (current == site) return;
         closeSpider();
