@@ -1,5 +1,7 @@
 # nTv TVBox 插件
 
+易听首页只有搜索入口时，插件会尝试从新歌榜或歌手列表取回真实内容，再恢复七个音乐分类。两处都没有内容时可重试首页。音乐分类中的「🔍搜索」直接进入当前站点搜索。
+
 Android 4.0–4.3 使用插件自带的 Java 兼容类。部分旧系统分站会自行建立 HTTPS 连接，插件仅对已验证的站点启用宿主 TLS 传输，并沿用请求原有的证书信任管理器。普通站点与兼容站点共用已校验的爬虫文件，分开缓存类加载器。
 
 一直播的斗鱼分类在爬虫返回空列表或解析失败时改用斗鱼公开目录，房间详情和播放仍由原分站提供。独立斗鱼脚本的语音互动默认使用“一起玩”。八八的“全部直播”可以直接选择。
@@ -36,7 +38,7 @@ CatVod 首页返回空内容或无效 JSON 时，会在同一个爬虫会话中�
 
 `parse=1` 和配置中的 type 0 网页解析通过限时 WebView 嗅探取得媒体地址，并保留媒体请求的 Cookie、Referer、User-Agent 等请求头。旧版设备会优先读取普通 HTML 的媒体标签；动态网页解析每次最多等待 20 秒。网页需要登录、验证或设备网页内核不支持时，仍可能需要切换线路。
 
-下载 [TVBox JAR](https://github.com/buhanzhe/ntv-plugin/releases/latest/download/tvbox.jar) 后使用自己的配置地址。共用界面组件随 JAR 打包。
+TVBox 需要自行提供配置地址。共用界面组件随 JAR 打包。
 
 ## 遥控器
 
@@ -44,21 +46,7 @@ CatVod 首页返回空内容或无效 JSON 时，会在同一个爬虫会话中�
 
 ## 频道地址
 
-已安装的本地 JAR 可以写进 M3U 频道列表。BL 使用 `ntv-plugin://local/bl.jar`。TVBox 的配置放在 `url` 参数，带查询参数的配置地址需要整体进行 URL 编码。
-
-```m3u
-#EXTM3U
-#EXTINF:-1 group-title="点播",TVBox
-ntv-plugin://local/tvbox.jar?url=https%3A%2F%2Fexample.org%2Fconfig.json
-#EXTINF:-1 group-title="点播",BL
-ntv-plugin://local/bl.jar
-```
-
-也可以使用 HTTPS JAR，并在频道地址同时传入 `sha256` 和 `url`。可在 [Release](https://github.com/buhanzhe/ntv-plugin/releases/latest) 的附件列表中查看对应 JAR 的 SHA-256。
-
-```text
-https://example.org/tvbox.jar?sha256=<SHA-256>&url=<编码后的配置地址>
-```
+频道列表可引用已安装的本地 JAR 或 HTTPS JAR。通过 `url` 参数传入自己的配置地址。如果地址包含查询参数，请先对完整地址进行 URL 编码。使用 HTTPS JAR 时，可通过 `sha256` 指定校验值。
 
 音乐详情使用完整方形封面，宽屏分为资料和歌曲两栏，窄屏上下排列；歌名较长时降低列数并保留两行文字，上方显示当前完整标题。重复的歌手前缀集中显示，歌曲与播放 ID 保持完整。
 

@@ -27,7 +27,7 @@ final class BoxSource implements Closeable {
     private JSONObject config;
     private Site current;
     private Spider spider;
-    private DouDouDirectory.Result recoveredPage;
+    private RecoveredHome recoveredPage;
     private final JavaSpider.Jars jars;
     private final boolean ownsJars;
     private final HuyaLive huya;
@@ -180,6 +180,7 @@ final class BoxSource implements Closeable {
             }
         } catch (JavaSpider.EmptyResponse | org.json.JSONException unavailable) {
             if (!current.java() || Thread.currentThread().isInterrupted()) throw unavailable;
+            if (MusicSearch.supports(current.api)) return recoverMusic();
             JSONObject recovered = recoverDouDou();
             if (recovered != null) return recovered;
             // CatVod exposes recommendations separately. A broken category response
@@ -195,6 +196,7 @@ final class BoxSource implements Closeable {
             }
             throw unavailable;
         }
+        if (MusicDirectory.missing(current.api, home)) return recoverMusic();
         JSONArray categories = home.optJSONArray("class");
         if (current.java() && DouDouDirectory.supports(current.api, android.os.Build.VERSION.SDK_INT)
                 && (categories == null || categories.length() == 0) && !DouDouDirectory.hasItems(home.optJSONArray("list"))) {
@@ -204,19 +206,27 @@ final class BoxSource implements Closeable {
         return home;
     }
 
+    private JSONObject firstPage(String id, JSONObject filters) throws Exception {
+        try {
+            return category(id, 1, filters);
+        } catch (JavaSpider.EmptyResponse empty) {
+            return null;
+        }
+    }
+
+    private JSONObject recoverMusic() throws Exception {
+        recoveredPage = MusicDirectory.recover(this::firstPage);
+        if (recoveredPage == null) throw new IOException("未能加载音乐分类，请重试或使用搜索");
+        return recoveredPage.home;
+    }
+
     private JSONObject recoverDouDou() throws Exception {
         if (!current.java() || !DouDouDirectory.supports(current.api, android.os.Build.VERSION.SDK_INT)) return null;
-        recoveredPage = DouDouDirectory.recover((id, filters) -> {
-            try {
-                return category(id, 1, filters);
-            } catch (JavaSpider.EmptyResponse empty) {
-                return null;
-            }
-        });
+        recoveredPage = DouDouDirectory.recover(this::firstPage);
         return recoveredPage == null ? null : recoveredPage.home;
     }
 
-    DouDouDirectory.Result recoveredPage() { return recoveredPage; }
+    RecoveredHome recoveredPage() { return recoveredPage; }
 
     JSONObject recommendations() throws Exception {
         return spider == null ? cms(null, null, null, 1) : spider.invoke("homeVideoContent");

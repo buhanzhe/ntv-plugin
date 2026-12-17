@@ -7,10 +7,6 @@ import org.json.JSONObject;
 
 /** The legacy DouDou home request can fail independently of its category API. */
 final class DouDouDirectory {
-    interface Fetch {
-        JSONObject firstPage(String category, JSONObject filters) throws Exception;
-    }
-
     static boolean supports(String api, int sdk) {
         return sdk < 21 && "csp_DouDouGuard".equals(api);
     }
@@ -25,19 +21,7 @@ final class DouDouDirectory {
         {"rank_list_tv", "电视剧榜单", "榜单", "tv_real_time_hotest"}
     };
 
-    static final class Result {
-        final JSONObject home, filters;
-        final String category, encodedPage;
-
-        Result(JSONObject home, String category, JSONObject filters, JSONObject page) {
-            this.home = home;
-            this.category = category;
-            this.filters = filters;
-            this.encodedPage = BoxDataCache.encode(page);
-        }
-    }
-
-    static Result recover(Fetch fetch) throws Exception {
+    static RecoveredHome recover(RecoveredHome.Fetch fetch) throws Exception {
         // Never manufacture a successful home when the spider itself is offline.
         for (int i = 0; i < 2; i++) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("片单加载已取消");
@@ -63,7 +47,7 @@ final class DouDouDirectory {
                 filters.put(row[0], fields);
             }
             JSONObject home = new JSONObject().put("class", categories).put("filters", filters).put("list", items);
-            return new Result(home, section[0], params, page);
+            return new RecoveredHome(home, section[0], params, page);
         }
         return null;
     }

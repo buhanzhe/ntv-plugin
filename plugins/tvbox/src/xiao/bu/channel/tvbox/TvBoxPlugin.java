@@ -568,7 +568,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                 show(categoryScreen(currentSite), true);
                 break;
             case SEARCH:
-                show(searchScreen(currentSite), true);
+                show(searchScreen(currentSite, false), true);
                 break;
         }
     }
@@ -816,7 +816,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         }
         pendingHome = null;
         finishLoading();
-        DouDouDirectory.Result recovered = session.recoveredPage();
+        RecoveredHome recovered = session.recoveredPage();
         if (recovered != null) {
             pages.putEncoded(categoryCacheKey(model.site, recovered.category, 1, recovered.filters), recovered.encodedPage);
         }
@@ -855,7 +855,9 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                     if(!hasVideos(result)&&operation==0)result=probeHome(session,false,"",new JSONObject(),prepared).optJSONArray("list");
                     if(!hasVideos(result)&&(operation==1||tasks==1&&base.categories!=null))for(int i=0;i<Math.min(2,base.categories.length());i++){
                         if(Thread.currentThread().isInterrupted())break;JSONObject category=base.categories.optJSONObject(i);if(category==null||category.optString("type_id").isEmpty())continue;
-                        String id=category.optString("type_id");JSONObject values=initialFilters(id,base.filters);JSONObject data=probeHome(session,true,id,values,prepared);result=data.optJSONArray("list");
+                        String id=category.optString("type_id");
+                        if (MusicDirectory.search(base.site.api, id)) continue;
+                        JSONObject values=initialFilters(id,base.filters);JSONObject data=probeHome(session,true,id,values,prepared);result=data.optJSONArray("list");
                         if(hasVideos(result)){cachedPage=data;cacheKey=siteKey(base.site)+"\n"+id+"\n1\n"+values;notice="分类 · "+category.optString("type_name",id);break;}
                     }
                 }catch(Exception|LinkageError ignored){}
@@ -1288,9 +1290,9 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         });
     }
 
-    private Screen searchScreen(SiteHome model) {
+    private Screen searchScreen(SiteHome model, boolean currentOnly) {
         String[] query = {""};
-        boolean[] all = {true};
+        boolean[] all = {!currentOnly};
         return new Screen(Tab.SEARCH, "搜索", true, () -> {
             LinearLayout scope = ui.horizontal();
             Button many = action(scope, "多站搜索", () -> { all[0] = true; scope.getChildAt(0).setSelected(true); scope.getChildAt(1).setSelected(false); });
@@ -1483,6 +1485,10 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         boolean pushPrevious = push && !(headerCategory && screen.headerCategory);
         SiteHome cached=currentSite!=null&&currentSite.site==site?currentSite:homes.get(siteKey(site));
         SiteHome model=cached==null?new SiteHome(site,null,null,null,""):cached;
+        if (search.isEmpty() && MusicDirectory.search(site.api, type)) {
+            show(searchScreen(model, true), pushPrevious);
+            return;
+        }
         JSONObject values;
         try{values=search.isEmpty()?filterValues(site,type,model.filters):new JSONObject();}
         catch(Exception invalid){message("筛选条件无效");return;}
@@ -1534,7 +1540,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         for (int i = 0; i < Math.min(20, model.categories.length()) && uncached.size() < maxWarm; i++) {
             JSONObject item = model.categories.optJSONObject(i);
             String id = item == null ? "" : item.optString("type_id");
-            if (id.isEmpty()) continue;
+            if (id.isEmpty() || MusicDirectory.search(model.site.api, id)) continue;
             try {
                 JSONObject filters = filterValues(model.site, id, model.filters);
                 if (!pages.contains(categoryCacheKey(model.site, id, 1, filters))) uncached.put(id, filters);

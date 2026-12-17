@@ -9,10 +9,9 @@
 ```text
 视频,#genre#
 BL 哔哩哔哩,https://raw.githubusercontent.com/buhanzhe/ntv-plugin/latest/plugins/bl/dist/bl.jar
-TVBox,https://raw.githubusercontent.com/buhanzhe/ntv-plugin/latest/plugins/tvbox/dist/tvbox.jar?url=http://www.饭太硬.cc/tv
 文件浏览,https://raw.githubusercontent.com/buhanzhe/ntv-plugin/latest/plugins/file-browser/dist/file-browser.jar
 ```
 
-TVBox 的 `url` 参数可替换为自己的配置地址。
+使用 TVBox 时，请自行提供配置地址。
 
 发布打包使用 `python scripts/prepare_release.py v1.1.1 --output release`，输出目录须为空。正式发布时将 `latest` 分支快进到与版本标签相同的提交，并核对 Raw 文件与 Release 附件的校验值。

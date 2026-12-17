@@ -16,6 +16,7 @@ public final class TvBoxCompatibilityTest {
 
     public static void main(String[] args) throws Exception {
         checkDouDou();
+        checkMusic();
         check(compat.java.util.Objects.deepEquals(new int[]{1, 2}, new int[]{1, 2}));
         check(!compat.java.util.Objects.deepEquals(new int[]{1}, new long[]{1}));
         try { compat.java.util.Objects.requireNonNull(null, "missing"); throw new AssertionError(); }
@@ -85,13 +86,43 @@ public final class TvBoxCompatibilityTest {
         System.out.println("TVBox directory, voice filters, trust and thread isolation passed");
     }
 
+    private static void checkMusic() throws Exception {
+        String api = "csp_MusicGuard";
+        JSONObject shortcut = new JSONObject("{class:[{type_id:'sou',type_name:'🔍搜索'}],"
+                + "list:[{vod_id:'sou9*9',vod_name:'可搜索 歌星/歌名'}]}");
+        check(MusicDirectory.missing(api, shortcut));
+        check(MusicDirectory.missing("csp_Music", new JSONObject()));
+        check(!MusicDirectory.missing("csp_Other", shortcut));
+        check(!MusicDirectory.search("csp_Other", "sou"));
+        check(!MusicDirectory.missing(api, new JSONObject("{class:[{type_id:'/custom'}]}")));
+        JSONObject page = new JSONObject("{page:1,pagecount:2,list:[{vod_id:'/singer/a.html',vod_name:'歌手'}]}");
+        check(!MusicDirectory.missing(api, page));
+        RecoveredHome first = MusicDirectory.recover((id, filters) -> {
+            check("/list/new".equals(id) && filters.length() == 0);
+            return page;
+        });
+        JSONArray categories = first.home.getJSONArray("class");
+        check(categories.length() == 8 && "高清MV".equals(categories.getJSONObject(6).getString("type_name")));
+        check(MusicDirectory.search(api, categories.getJSONObject(7).getString("type_id")));
+        check(new JSONObject(first.encodedPage).getInt("pagecount") == 2);
+        RecoveredHome second = MusicDirectory.recover((id, filters) ->
+                "/list/new".equals(id) ? shortcut : page);
+        check("/singerlist/huayu/girl/index".equals(second.category));
+        check(MusicDirectory.recover((id, filters) -> shortcut) == null);
+        check(MusicDirectory.recover((id, filters) -> null) == null);
+        try {
+            MusicDirectory.recover((id, filters) -> { throw new java.io.InterruptedIOException(); });
+            throw new AssertionError();
+        } catch (java.io.InterruptedIOException expected) { }
+    }
+
     private static void checkDouDou() throws Exception {
         check(DouDouDirectory.supports("csp_DouDouGuard", 15));
         check(DouDouDirectory.supports("csp_DouDouGuard", 19));
         check(!DouDouDirectory.supports("csp_DouDouGuard", 21));
         check(!DouDouDirectory.supports("csp_Douban", 19));
         JSONObject films = new JSONObject("{page:1,pagecount:3,list:[{vod_id:'msearch:电影',vod_name:'电影'}]}");
-        DouDouDirectory.Result first = DouDouDirectory.recover((id, filters) -> {
+        RecoveredHome first = DouDouDirectory.recover((id, filters) -> {
             check("hot_gaia".equals(id) && "全部".equals(filters.getString("area"))
                     && "recommend".equals(filters.getString("sort")));
             return films;
@@ -103,7 +134,7 @@ public final class TvBoxCompatibilityTest {
         check(fields.getJSONArray("movie").getJSONObject(2).getString("init").equals("T"));
         check(fields.getJSONArray("tv").getJSONObject(0).getJSONArray("value").length() > 1);
         check(fields.getJSONArray("rank_list_tv").getJSONObject(0).getString("init").equals("tv_real_time_hotest"));
-        DouDouDirectory.Result second = DouDouDirectory.recover((id, filters) -> {
+        RecoveredHome second = DouDouDirectory.recover((id, filters) -> {
             if ("hot_gaia".equals(id)) return new JSONObject("{list:[{}]}");
             check("tv_hot".equals(id) && id.equals(filters.optString("type")));
             return films;

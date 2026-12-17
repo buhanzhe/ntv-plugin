@@ -21,7 +21,7 @@ sources=[ROOT/'plugins/tvbox/src/xiao/bu/channel/tvbox'/n for n in ['SearchFanou
 sources.append(Path(__file__).with_name('SearchFanoutTest.java'))
 sources.append(ROOT/'plugins/tvbox/src/xiao/bu/channel/tvbox/LocalSpiderProxy.java')
 sources.append(Path(__file__).with_name('LocalSpiderProxyTest.java'))
-sources.extend(ROOT/'plugins/tvbox/src/xiao/bu/channel/tvbox'/n for n in ['DouyuDirectory.java','DouDouDirectory.java','BoxDataCache.java','LegacySpiderTls.java'])
+sources.extend(ROOT/'plugins/tvbox/src/xiao/bu/channel/tvbox'/n for n in ['DouyuDirectory.java','DouDouDirectory.java','MusicDirectory.java','RecoveredHome.java','BoxDataCache.java','LegacySpiderTls.java'])
 sources.append(Path(__file__).with_name('TvBoxCompatibilityTest.java'))
 # A stock JVM always loads java.* from its boot path. Relocate the exact
 # fallback sources for the desktop test so it cannot silently test the JDK.
