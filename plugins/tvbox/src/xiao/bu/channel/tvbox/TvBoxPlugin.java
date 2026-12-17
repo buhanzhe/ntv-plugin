@@ -290,6 +290,11 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     private final Runnable categoryWarmup = this::prefetchCategories;
     private Future<?> categoryJob;
     private BoxSource categorySession;
+    private static final class CategoryBatch {
+        volatile BoxDataCache.WarmPage page;
+        volatile boolean claimed;
+    }
+    private CategoryBatch warming;
     private int recommendationEpoch;
     private final int searchConcurrency = android.os.Build.VERSION.SDK_INT < 21 ? 2 : 3;
     private final ThreadPoolExecutor searches = new ThreadPoolExecutor(searchConcurrency, searchConcurrency,
@@ -343,6 +348,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     private Future<?> pending;
     private boolean pendingAutoAdvance;
     private BoxSource pendingHome;
+    private Runnable homeTimeout;
     private Dialog loadingDialog;
     private String statusBeforeInlineLoading;
     private volatile boolean disposed;
@@ -522,6 +528,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
             main.post(() -> {
                 if (disposed) return;
                 cancelCategoryPrefetch();
+                source.invalidateLoaders();
                 homes.clear();pages.clear();cancelRecommendations();
                 if (pending != null) cancelPending();
                 boolean feedback = android.os.SystemClock.uptimeMillis() <= authorizationFeedbackUntil;
@@ -760,7 +767,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                     session.select(site);
                     selected = true;
                     data = session.home();
-                } catch (Exception | LinkageError error) {
+                } catch (Exception | LinkageError | AssertionError error) {
                     String compatibility = JavaSpider.incompatibleNativeAbi(error)
                             ? "当前设备架构与此站点的爬虫不兼容" : unsupportedAndroid(error);
                     data = new JSONObject();
@@ -781,6 +788,16 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                 homeResults.post(() -> finishHome(request, session, model));
             });
             showLoading("正在加载站点…");
+            // Some third-party clients ignore cancellation or never deliver a
+            // home result. Leave the station picker usable even in that case.
+            homeTimeout = () -> {
+                if (disposed || generation != request || pendingHome != session || pending == null) return;
+                cancelPending();
+                SiteHome timeout = new SiteHome(site, null, null, null,
+                        "站点首页加载超时，可重试或切换分站", HomeFailure.RETRYABLE);
+                show(homeScreen(timeout), false);
+            };
+            main.postDelayed(homeTimeout, 25000);
         } catch (java.util.concurrent.RejectedExecutionException busy) {
             pendingHome = null;
             session.close();
@@ -799,6 +816,10 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         }
         pendingHome = null;
         finishLoading();
+        DouDouDirectory.Result recovered = session.recoveredPage();
+        if (recovered != null) {
+            pages.putEncoded(categoryCacheKey(model.site, recovered.category, 1, recovered.filters), recovered.encodedPage);
+        }
         worker.execute(() -> {
             try {
                 source.adoptHome(session);
@@ -839,10 +860,11 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                     }
                 }catch(Exception|LinkageError ignored){}
                 finally{recommendationSessions.remove(session);session.close();}
-                JSONArray items=result;String info=notice,key=cacheKey;JSONObject page=cachedPage;
+                JSONArray items=result;String info=notice,key=cacheKey;
+                String copy = cachedPage == null ? null : BoxDataCache.encode(cachedPage);
                 main.post(()->{
                     if(disposed||epoch!=recommendationEpoch||screen!=owner)return;
-                    if(hasVideos(items)){if(page!=null)pages.put(key,page);SiteHome complete=new SiteHome(base.site,base.categories,items,base.filters,info);homes.put(siteKey(base.site),complete);currentSite=complete;cancelRecommendations();show(homeScreen(complete),false);}
+                    if(hasVideos(items)){if(copy!=null)pages.putEncoded(key,copy);SiteHome complete=new SiteHome(base.site,base.categories,items,base.filters,info);homes.put(siteKey(base.site),complete);currentSite=complete;cancelRecommendations();show(homeScreen(complete),false);}
                     else if(--remaining[0]==0)message("站点未返回推荐，可选择分类或搜索");
                 });
             }));}catch(java.util.concurrent.RejectedExecutionException busy){recommendationSessions.remove(session);session.close();if(--remaining[0]==0)message("可先选择分类或搜索");}
@@ -1000,11 +1022,12 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                         session.close();
                     }
                     JSONObject result = data;
+                    String copy = result == null ? null : BoxDataCache.encode(result);
                     main.post(() -> {
                         if (previewSession != session) return;
                         previewSession = null;
                         previewJob = null;
-                        if (result != null) pages.put(key, result);
+                        if (copy != null) pages.putEncoded(key, copy);
                         JSONObject details = homeDetails(result);
                         if (pictures.isEmpty() && details != null && isCurrentHomePreview(owner, item)) {
                             List<String> fallback = homeArtwork(site, details);
@@ -1225,7 +1248,10 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     private void openVideo(BoxSource.Site site, JSONObject item, boolean direct) {
         String itemId = item.optString("vod_id");
         if (itemId.isEmpty() || itemId.startsWith("msearch:")) {
-            chooseSearchSite(itemId.startsWith("msearch:") ? itemId.substring(8) : videoName(item)); return;
+            String query = BoxSearchTitle.cardQuery(itemId, BlUi.plain(item.optString("vod_name")));
+            if (query.isEmpty()) message("片单未提供可搜索的片名");
+            else chooseSearchSite(query);
+            return;
         }
         String command = item.optString("action");
         if (command.isEmpty() && "action".equals(item.optString("vod_tag"))) command = itemId;
@@ -1461,13 +1487,27 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         try{values=search.isEmpty()?filterValues(site,type,model.filters):new JSONObject();}
         catch(Exception invalid){message("筛选条件无效");return;}
         String cacheKey=categoryCacheKey(site,type,page,values);
-        JSONObject ready=search.isEmpty()?pages.get(cacheKey):null;
-        if(ready!=null){showListing(model,label,type,search,values,page,ready,pushPrevious,headerCategory);return;}
-        load("正在加载列表…", () -> {
-            source.select(site);
-            JSONObject result=search.isEmpty()?source.category(type,page,values):source.search(search,page);
-            return () -> {if(search.isEmpty())pages.put(cacheKey,result);showListing(model,label,type,search,values,page,result,pushPrevious,headerCategory);};
-        });
+        boolean category = search.isEmpty();
+        boolean cachedPage = category && pages.contains(cacheKey);
+        BoxDataCache.WarmPage offered = warming == null ? null : warming.page;
+        boolean join = category && !cachedPage && offered != null && offered.key.equals(cacheKey);
+        if (join) warming.claimed = true;
+        load(cachedPage ? "" : "正在加载列表…", () -> {
+            JSONObject data = category ? pages.get(cacheKey) : null;
+            if (data == null && join) data = offered.await(900);
+            String encoded = null;
+            if (data == null) {
+                source.select(site);
+                data = category ? source.category(type, page, values) : source.search(search, page);
+                if (category) encoded = BoxDataCache.encode(data);
+            }
+            JSONObject result = data;
+            String copy = encoded;
+            return () -> {
+                if (copy != null) pages.putEncoded(cacheKey, copy);
+                showListing(model, label, type, search, values, page, result, pushPrevious, headerCategory);
+            };
+        }, null, join);
     }
 
     private static String categoryCacheKey(BoxSource.Site site, String id, int page, JSONObject filters) {
@@ -1478,14 +1518,17 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         main.removeCallbacks(categoryWarmup);
         if (!disposed && pending == null && currentSite != null && screen != null
                 && (screen.landing && screen.tab == Tab.HOME || screen.tab == Tab.CATEGORIES)) {
-            main.postDelayed(categoryWarmup, KITKAT ? 1150L : 650L);
+            // A fresh Music spider may bootstrap a full web session; let the already
+            // prepared foreground spider handle quick clicks instead of racing it.
+            boolean music = MusicSearch.supports(currentSite.site.api);
+            main.postDelayed(categoryWarmup, KITKAT ? (music ? 900L : 350L) : 650L);
         }
     }
 
     private void prefetchCategories() {
         SiteHome model = currentSite;
         if (disposed || pending != null || !root.isShown() || model == null || model.categories == null
-                || categoryJob != null) return;
+                || categoryJob != null || KITKAT && !recommendationSessions.isEmpty()) return;
         Map<String, JSONObject> uncached = new LinkedHashMap<>();
         int maxWarm = KITKAT ? 3 : 20;
         for (int i = 0; i < Math.min(20, model.categories.length()) && uncached.size() < maxWarm; i++) {
@@ -1501,33 +1544,44 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         }
         if (uncached.isEmpty()) return;
         BoxSource session = source.fork();
+        CategoryBatch batch = new CategoryBatch();
+        warming = batch;
         categorySession = session;
         categoryJob = categoryWorker.submit(() -> {
             try {
-                session.select(model.site);
                 boolean[] prepared = {false};
+                boolean selected = false;
                 for (Map.Entry<String, JSONObject> category : uncached.entrySet()) {
-                    if (Thread.currentThread().isInterrupted()) break;
+                    if (batch.claimed || Thread.currentThread().isInterrupted()) break;
                     String id = category.getKey();
                     JSONObject values = category.getValue();
                     String key = categoryCacheKey(model.site, id, 1, values);
                     if (pages.contains(key)) continue;
+                    BoxDataCache.WarmPage offered = new BoxDataCache.WarmPage(key);
+                    batch.page = offered;
+                    String encoded = null;
                     try {
+                        if (!selected) {
+                            session.select(model.site);
+                            selected = true;
+                        }
                         JSONObject result = probeHome(session, true, id, values, prepared);
-                        String encoded = BoxDataCache.encode(result);
-                        if (encoded != null) main.post(() -> {
-                            if (categorySession == session) pages.putEncoded(key, encoded);
+                        encoded = BoxDataCache.encode(result);
+                        String copy = encoded;
+                        if (copy != null) main.post(() -> {
+                            if (categorySession == session) pages.putEncoded(key, copy);
                         });
                     } catch (Exception | LinkageError unavailable) {
-                        if (Thread.currentThread().isInterrupted()) break;
+                        if (!selected || Thread.currentThread().isInterrupted()) break;
+                    } finally {
+                        offered.finish(encoded);
                     }
                 }
-            } catch (Exception | LinkageError unavailable) {
-                // Prefetch is opportunistic. The foreground load follows its normal error path.
             } finally {
                 session.close();
                 main.post(() -> {
                     if (categorySession == session) {
+                        warming = null;
                         categorySession = null;
                         categoryJob = null;
                     }
@@ -1541,6 +1595,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         if (categoryJob != null) categoryJob.cancel(true);
         if (categorySession != null) categorySession.cancelRequests();
         categoryJob = null;
+        warming = null;
         categorySession = null;
     }
     private void showListing(SiteHome model, String label, String type, String search,
@@ -1577,14 +1632,16 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                 String key = siteKey(site) + "\n" + type + "\n" + requested + "\n" + filters;
                 load("正在加载列表…", () -> {
                     JSONObject data = category ? pages.get(key) : null;
+                    boolean fetched = data == null;
                     if (data == null) {
                         source.select(site);
                         data = category ? source.category(type, requested, filters) : source.search(search, requested);
                     }
                     JSONObject response = data;
+                    String copy = fetched && category ? BoxDataCache.encode(data) : null;
                     List<JSONObject> incoming = videoItems(data.optJSONArray("list"));
                     return () -> {
-                        if (category) pages.put(key, response);
+                        if (copy != null) pages.putEncoded(key, copy);
                         int before = rows.size();
                         for (JSONObject row : incoming) {
                             if (seen.add(videoKey(row))) rows.add(row);
@@ -1812,6 +1869,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     }
 
     private void runSiteAction(BoxSource.Site site, String command, boolean cloudLogin) {
+        source.invalidateLoaders();
         homes.remove(siteKey(site));pages.clear();cancelRecommendations();
         cloudLoginAction = cloudLogin ? new CloudLoginAction(site, command, screen) : null;
         authorizationFeedbackUntil = android.os.SystemClock.uptimeMillis() + 5 * 60 * 1000L;
@@ -1840,8 +1898,14 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
             JSONObject video = list == null ? null : list.optJSONObject(0);
             if (video == null) {
                 source.select(site);
-                JSONArray children = source.category(item.optString("vod_id"), 1, new JSONObject()).optJSONArray("list");
-                if (hasVideos(children)) return () -> listing(site, videoName(item), item.optString("vod_id"), "", 1, true);
+                String id = item.optString("vod_id");
+                JSONObject filters = new JSONObject();
+                JSONObject folder = source.category(id, 1, filters);
+                if (hasVideos(folder.optJSONArray("list"))) return () -> {
+                    SiteHome model = currentSite != null && currentSite.site == site ? currentSite : homes.get(siteKey(site));
+                    if (model == null) model = new SiteHome(site, null, null, null, "");
+                    showListing(model, videoName(item), id, "", filters, 1, folder, true, false);
+                };
                 throw new IOException("站点没有返回影片详情");
             }
             if (list.length() > 1 && video.optString("vod_play_url").isEmpty())
@@ -1850,10 +1914,10 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
             String cover = artwork(site, video);
             String image = cover.isEmpty() ? artwork(site, item) : cover;
             List<PlayLine> lines = playLines(site, video, item.optString("vod_id"));
-            int[] selected = {0};
-            JSONObject response=data;
+            int[] selected = {initialRoute(lines)};
+            String copy = BoxDataCache.encode(data);
             return () -> {
-                pages.put(cacheKey, response);
+                pages.putEncoded(cacheKey, copy);
                 show(new Screen(from, title, false, () ->
                         detailPage(site, video, image, lines, selected, music(site, video))), true);
                 if (ICE_CREAM_SANDWICH && lines.isEmpty()) toast("站点没有提供播放线路");
@@ -1888,10 +1952,10 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
                 if (id.equals(video.optString("vod_id")) || !details.isEmpty()) break;
             }
             RoutePlayback attempt = selectPlayback(owner, title, routes, resume);
-            JSONObject response = data;
+            String copy = BoxDataCache.encode(data);
             return () -> {
                 if (screen != owner) return;
-                pages.put(key, response);
+                pages.putEncoded(key, copy);
                 if (attempt.lines.isEmpty()) showRouteFailure(attempt, "站点没有返回可播放线路");
                 else startPlayback(attempt, false);
             };
@@ -1902,9 +1966,25 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
         });
     }
 
+    // Alllive often lists a 2K60 stream first. Use the same default for card and detail playback.
+    private static int initialRoute(List<PlayLine> lines) {
+        if (android.os.Build.VERSION.SDK_INT >= 21 || lines.isEmpty()) return 0;
+        PlayLine first = lines.get(0);
+        if (first.episodes.isEmpty() || !DouyuDirectory.supports(first.episodes.get(0).site.api)) return 0;
+        boolean huya = ICE_CREAM_SANDWICH && first.vodId.startsWith("huya_");
+        if (!huya && !first.vodId.startsWith("douyu_")) return 0;
+        int alternate = 0;
+        for (int i = 0; i < lines.size(); i++) {
+            String quality = lines.get(i).name.trim();
+            if ((huya ? "流畅" : "高清").equals(quality)) return i;
+            if (huya && "高清".equals(quality)) alternate = i;
+        }
+        return alternate;
+    }
+
     private static RoutePlayback selectPlayback(Screen owner, String title, List<PlayLine> lines,
             BoxPlaybackHistory.Entry resume) {
-        if (resume == null || lines.isEmpty()) return new RoutePlayback(owner, title, lines, 0, 0);
+        if (resume == null || lines.isEmpty()) return new RoutePlayback(owner, title, lines, initialRoute(lines), 0);
         int route = Math.max(0, Math.min(resume.lineIndex, lines.size() - 1));
         for (int i = 0; i < lines.size(); i++) {
             if (lines.get(i).name.equals(resume.line)) { route = i; break; }
@@ -2230,13 +2310,13 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
             if (pluginDash && !(host instanceof ChannelPlugin.PlayerUiHost)) {
                 return () -> toast("播放 DASH 需要更新 nTv");
             }
-            // A failed initial manifest can make older hosts reopen the plugin channel.
-            // Let the player handle a slow manifest and user-selected alternatives.
+            // Check the initial local manifest while the loading UI is still cancellable.
+            // LocalSpiderProxy hands the same result to the player, including late retries.
             boolean spiderPlaylist = source.isJavaPlaylist(address);
             boolean reportsFailures = hostReportsVodFailures();
             if (!dash && (!reportsFailures || firstRoute && spiderPlaylist)) {
                 try {
-                    browseHttp.checkPlayback(address, mediaHeaders, spiderPlaylist);
+                    browseHttp.checkPlayback(address, mediaHeaders, spiderPlaylist, KITKAT && spiderPlaylist && firstRoute);
                 } catch (java.io.InterruptedIOException timeout) {
                     if (!reportsFailures || Thread.currentThread().isInterrupted()) throw timeout;
                 }
@@ -3037,8 +3117,13 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     }
 
     private void load(String title, Load operation, Submit onFailure) {
+        load(title, operation, onFailure, false);
+    }
+
+    private void load(String title, Load operation, Submit onFailure, boolean joinCategory) {
         if (disposed || pending != null) return;
-        cancelCategoryPrefetch();
+        if (joinCategory) main.removeCallbacks(categoryWarmup);
+        else cancelCategoryPrefetch();
         int request = ++generation;
         pending = worker.submit(() -> {
             try {
@@ -3070,7 +3155,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
             }
         });
         pendingAutoAdvance = title == null;
-        if (!pendingAutoAdvance) showLoading(title);
+        if (!pendingAutoAdvance && !title.isEmpty()) showLoading(title);
     }
 
     private static String unsupportedAndroid(Throwable error) {
@@ -3176,6 +3261,10 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     }
 
     private void finishLoading() {
+        if (homeTimeout != null) {
+            main.removeCallbacks(homeTimeout);
+            homeTimeout = null;
+        }
         pending = null;
         pendingAutoAdvance = false;
         scheduleCategoryPrefetch();
@@ -3284,6 +3373,7 @@ public final class TvBoxPlugin implements ChannelPlugin, ChannelPlugin.NativePag
     }
 
     private void cancelPending() {
+        cancelCategoryPrefetch();
         generation++;
         pending.cancel(true);
         if (pendingHome != null) {

@@ -1,6 +1,9 @@
 package xiao.bu.channel.tvbox;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -52,6 +55,41 @@ public final class LocalSpiderProxyTest {
                         "Segment callback receives the original query values");
             }
         }
-        System.out.println("PASS legacy HLS proxy references and session routing");
+        try (LocalSpiderProxy server = new LocalSpiderProxy()) {
+            AtomicInteger calls = new AtomicInteger();
+            CountDownLatch entered = new CountDownLatch(1);
+            CountDownLatch proceed = new CountDownLatch(1);
+            LocalSpiderProxy.Source slow = arguments -> {
+                calls.incrementAndGet();
+                entered.countDown();
+                check(proceed.await(2, TimeUnit.SECONDS), "test release");
+                return new Object[] {200, "application/vnd.apple.mpegurl", new ByteArrayInputStream(manifest)};
+            };
+            server.set(slow);
+            String url = server.url() + ".m3u8?do=m3u8&id=one";
+            ExecutorService pair = Executors.newFixedThreadPool(2);
+            try {
+                Future<String> first = pair.submit(() -> get(url));
+                check(entered.await(2, TimeUnit.SECONDS), "first request received");
+                Future<String> retry = pair.submit(() -> get(url));
+                proceed.countDown();
+                check(first.get().equals(retry.get()) && calls.get() == 1, "retry shares a buffered manifest");
+                get(url + "2");
+                check(calls.get() == 2, "different signed query never shares data");
+                server.set(arguments -> new Object[] {200, "text/plain", "error"});
+                check("error".equals(get(url + "2")), "switching site invalidates the handoff");
+                calls.set(0);
+                server.set(arguments -> {
+                    calls.incrementAndGet();
+                    return new Object[] {200, "text/plain", new ByteArrayInputStream("error".getBytes("UTF-8"))};
+                });
+                check("error".equals(get(url)) && "error".equals(get(url)) && calls.get() == 2,
+                        "invalid manifest is streamed without replay");
+            } finally {
+                proceed.countDown();
+                pair.shutdownNow();
+            }
+        }
+        System.out.println("PASS legacy HLS rewriting, session routing and manifest retries");
     }
 }

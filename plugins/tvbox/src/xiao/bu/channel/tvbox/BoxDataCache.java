@@ -1,10 +1,32 @@
 package xiao.bu.channel.tvbox;
 
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.json.*;
 
 /** Bounded copies of successful browsing data; playback responses are never cached. */
 final class BoxDataCache {
+    /** One speculative request. Never block the UI or share mutable JSON between sessions. */
+    static final class WarmPage {
+        final String key;
+        private final CountDownLatch done = new CountDownLatch(1);
+        private String encoded;
+
+        WarmPage(String key) { this.key = key; }
+
+        void finish(String json) {
+            encoded = json;
+            done.countDown();
+        }
+
+        JSONObject await(long timeoutMillis) throws InterruptedException {
+            if (!done.await(timeoutMillis, TimeUnit.MILLISECONDS) || encoded == null) return null;
+            try { return new JSONObject(encoded); }
+            catch (JSONException invalid) { return null; }
+        }
+    }
+
     private static final class Entry {final String json;final long at;Entry(String json,long at){this.json=json;this.at=at;}}
     private final LinkedHashMap<String,Entry> entries=new LinkedHashMap<>(24,.75f,true);
     private int characters;

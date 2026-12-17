@@ -4,6 +4,16 @@ import java.text.Normalizer;
 import java.util.Locale;
 
 final class BoxSearchTitle {
+    static String cardQuery(String id, String fallback) {
+        if (!id.startsWith("msearch:")) return fallback.trim();
+        // DouDou embeds the poster and other metadata after the title.
+        String payload = id.substring("msearch:".length()).trim();
+        int start = payload.startsWith("###") ? 3 : 0;
+        int end = payload.indexOf("###", start);
+        String title = payload.substring(start, end < 0 ? payload.length() : end).trim();
+        return title.isEmpty() ? fallback.trim() : title;
+    }
+
     static String normalize(String title) {
         String text = Normalizer.normalize(title, Normalizer.Form.NFKC).toLowerCase(Locale.US);
         StringBuilder letters = new StringBuilder(text.length());

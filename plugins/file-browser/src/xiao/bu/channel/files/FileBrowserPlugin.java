@@ -385,16 +385,21 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
         queueVisiblePreviews();
     }
     private Runnable refreshRecent;
+    private BroadcastReceiver wifiChanges;
     private void pauseDiscovery() {
+        if (wifiChanges != null) {
+            context.unregisterReceiver(wifiChanges);
+            wifiChanges = null;
+        }
         if (scanner != null) { scanner.close(); scanner = null; }
         if (refreshRecent != null) main.removeCallbacks(refreshRecent);
     }
 
     private void discover() {
-        if (!ensureNetworkPermission(this::discover)) return;
         thumbnails.cancel();
         closeDiscovery();
-        SmbLogins logins = new SmbLogins(context, context.getSharedPreferences("file-browser", 0));
+        SharedPreferences prefs = context.getSharedPreferences("file-browser", 0);
+        SmbLogins logins = new SmbLogins(context, prefs);
         List<String> recent = logins.recent();
         ArrayList<String> addresses = new ArrayList<>(recent);
         Set<String> remembered = new HashSet<>();
@@ -403,9 +408,17 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
         Set<String> offline = new HashSet<>();
         Set<String> manualOnly = new HashSet<>();
         discovery = column(); final LinearLayout page = discovery;
-        page.setPadding(dp(12),0,0,0);page.addView(label("网络共享",25));
-        TextView progress = label("正在扫描当前局域网…", 11);progress.setTag("scan-status"); page.addView(progress);
+        // Match the card's 8 dp content inset, leaving room for its focus outline.
+        page.setPadding(dp(8), 0, 0, 0);
+        TextView title = label("网络共享", 25);
+        title.setPadding(dp(8), dp(3), 0, 0);
+        page.addView(title);
+        TextView progress = label("正在检查 Wi-Fi 连接…", 11);
+        progress.setTag("scan-status");
+        progress.setPadding(dp(8), dp(2), 0, dp(7));
+        page.addView(progress);
         LinearLayout actions = new LinearLayout(context);
+        actions.setPadding(dp(8), 0, 0, 0);
         Button manual = button(actions, "手动连接", () -> { closeDiscovery(); connectForm(); });
         button(actions, "重新扫描", this::discover);
         button(actions, "返回", this::closeDiscovery); page.addView(actions);
@@ -418,11 +431,18 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
                         online.contains(endpoint) ? "最近连接 · 在线" :
                         manualOnly.contains(endpoint) ? "最近连接 · 点按检查" : "最近连接 · 检测中";
                 view.bind(endpoint, detail, 2);
-                view.setLayoutParams(new AbsListView.LayoutParams(-1,dp(140)));
+                view.setLayoutParams(new AbsListView.LayoutParams(-1, -2));
                 return view;
             }
         };
-        devices = grid(); devices.setColumnWidth(dp(164)); devices.setTag("scan-devices"); devices.setAdapter(adapter);
+        devices = grid();
+        boolean compact = context.getResources().getDisplayMetrics().heightPixels < dp(345);
+        devices.setColumnWidth(dp(compact ? 128 : 160));
+        devices.setStretchMode(GridView.NO_STRETCH);
+        devices.setHorizontalSpacing(0);
+        devices.setVerticalSpacing(dp(2));
+        devices.setTag("scan-devices");
+        devices.setAdapter(adapter);
         devices.setOnItemClickListener((parent, view, position, id) -> {
             pauseDiscovery();
             String address = addresses.get(position);
@@ -438,6 +458,7 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
         final GridView cards = devices;
         TextView tip = label(recent.isEmpty() ? "选择设备直接连接  ·  手动连接可指定路径或账号" :
                 "选择设备直接连接  ·  长按可移除最近连接", 11);
+        tip.setPadding(dp(8), dp(3), 0, dp(3));
         devices.setOnItemLongClickListener((parent, view, position, id) -> {
             if (position >= recent.size()) return false;
             pauseDiscovery();
@@ -446,6 +467,7 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
             String address = recent.get(position);
             progress.setText("移除 " + SmbHistory.endpoint(address) + " 的最近连接和已保存账号？");
             LinearLayout confirm = new LinearLayout(context);
+            confirm.setPadding(dp(8), 0, 0, 0);
             Button cancel = button(confirm, "取消", this::discover);
             button(confirm, "移除记录", () -> {
                 logins.forgetLocation(address);
@@ -466,17 +488,60 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
         else { devices.requestFocus(); devices.setSelection(0); }
         refreshRecent = new Runnable() {
             boolean fullScanComplete;
+            WifiLan wifi;
+
             public void run() {
                 if (disposed || discovery != page || !foreground || cards.getVisibility() != View.VISIBLE) return;
+                if (wifiChanges == null) {
+                    Runnable refresh = this;
+                    wifiChanges = new BroadcastReceiver() {
+                        @Override public void onReceive(Context owner, Intent intent) {
+                            if (wifiChanges != this || refreshRecent != refresh) return;
+                            WifiLan current = WifiLan.active(context);
+                            if (wifi == null ? current != null : !wifi.sameRoute(current)) refresh.run();
+                        }
+                    };
+                    context.registerReceiver(wifiChanges, new IntentFilter(android.net.ConnectivityManager.CONNECTIVITY_ACTION));
+                }
+                main.removeCallbacks(this);
+                if (scanner != null) { scanner.close(); scanner = null; }
+                WifiLan current = WifiLan.active(context);
+                if (wifi == null || !wifi.sameRoute(current)) {
+                    fullScanComplete = false;
+                    online.clear();
+                    offline.clear();
+                    manualOnly.clear();
+                    if (current == null) manualOnly.addAll(remembered);
+                    addresses.subList(recent.size(), addresses.size()).clear();
+                    adapter.notifyDataSetChanged();
+                }
+                wifi = current;
+                if (wifi == null) {
+                    progress.setText("连接 Wi-Fi 后自动扫描，也可手动连接");
+                    return;
+                }
+                if (!ensureNetworkPermission(FileBrowserPlugin.this::discover)) {
+                    pauseDiscovery();
+                    return;
+                }
                 final boolean recentOnly = fullScanComplete;
+                if (!recentOnly) progress.setText("正在扫描当前 Wi-Fi…");
                 if (recentOnly && recent.isEmpty()) return;
                 final LanScanner scan = new LanScanner(recentOnly ? 3 : Build.VERSION.SDK_INT<=15 ? 8 : 16);
                 scanner = scan;
                 Runnable schedule = this;
-                scan.start(recent, recentOnly, new LanScanner.Listener() {
+                scan.start(wifi, recent, prefs.getString(SmbHistory.DISCOVERED, ""), recentOnly, new LanScanner.Listener() {
                     private boolean active() { return !disposed && discovery == page && scanner == scan; }
+                    public void networkChanged() { main.post(() -> {
+                        if (active()) schedule.run();
+                    }); }
                     public void found(String endpoint) { main.post(() -> {
                         if (!active()) return;
+                        if (!recentOnly) {
+                            String before = prefs.getString(SmbHistory.DISCOVERED, "");
+                            String after = SmbHistory.discovered(endpoint, before);
+                            if (!after.equals(before)) prefs.edit().putString(SmbHistory.DISCOVERED, after).apply();
+                        }
                         offline.remove(endpoint);
                         if (!online.add(endpoint)) return;
                         // Never move cards while the remote is focused on the grid.
@@ -991,20 +1056,41 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
     private int dp(int value) { return Math.round(value * context.getResources().getDisplayMetrics().density); }
     private LinearLayout column() { LinearLayout view = new LinearLayout(context); view.setOrientation(LinearLayout.VERTICAL); return view; }
     private TextView label(String text, int size) { TextView view = new TextView(context); view.setText(text); view.setTextSize(size);view.setTextColor(size<=11?FileUi.MUTED:FileUi.INK);view.setTypeface(android.graphics.Typeface.create("sans-serif",size>=22?android.graphics.Typeface.BOLD:android.graphics.Typeface.NORMAL)); view.setPadding(0, dp(3), 0, dp(3)); return view; }
-    private Button button(LinearLayout parent, String title, Runnable action) { Button button = new Button(context); button.setText(title);FileUi.button(button,false); button.setOnClickListener(v -> action.run());LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(parent.getOrientation()==LinearLayout.VERTICAL?-1:-2,dp(32));params.rightMargin=dp(6);params.bottomMargin=dp(5);parent.addView(button,params); return button; }
+    private Button button(LinearLayout parent, String title, Runnable action) { Button button = new Button(context); button.setText(title);FileUi.button(button,false); button.setOnClickListener(v -> action.run());LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(parent.getOrientation()==LinearLayout.VERTICAL?-1:-2,dp(32));if(parent.getOrientation()==LinearLayout.HORIZONTAL)params.rightMargin=dp(6);params.bottomMargin=dp(5);parent.addView(button,params); return button; }
     private GridView grid(){GridView grid=new GridView(context);grid.setNumColumns(GridView.AUTO_FIT);grid.setColumnWidth(dp(120));grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);grid.setHorizontalSpacing(dp(8));grid.setVerticalSpacing(dp(6));grid.setPadding(0,dp(2),0,dp(2));grid.setClipToPadding(false);grid.setCacheColorHint(Color.TRANSPARENT);grid.setSelector(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
         grid.setOnKeyListener((v,key,event)->{if(event.getAction()==KeyEvent.ACTION_DOWN&&key==KeyEvent.KEYCODE_DPAD_LEFT){int columns=Math.max(1,grid.getNumColumns());if(Math.max(0,grid.getSelectedItemPosition())%columns==0){Button[] targets=discovery!=null?discoveryTabs:browserTabs;Button target=targets[discovery!=null?2:libraryTab()];return target.requestFocus();}}return false;});
         grid.setOnFocusChangeListener((v,focused)->{for(int i=0;i<grid.getChildCount();i++)grid.getChildAt(i).invalidate();});return grid;}
     private View tabs(int active,boolean remember){
         LinearLayout strip=column();strip.setPadding(dp(9),dp(12),dp(9),dp(10));strip.setBackgroundDrawable(FileUi.plate(0x885575a2,0x553f597e,dp(18),0x8891b8e8));
-        LinearLayout brand=new LinearLayout(context);brand.setGravity(Gravity.CENTER_VERTICAL);brand.addView(FileUi.appIcon(context),new LinearLayout.LayoutParams(dp(32),dp(32)));TextView name=label("文件",21);LinearLayout.LayoutParams word=new LinearLayout.LayoutParams(-2,-2);word.leftMargin=dp(9);brand.addView(name,word);strip.addView(brand);strip.addView(label("位置",11));
+        LinearLayout brand=new LinearLayout(context);brand.setGravity(Gravity.CENTER_VERTICAL);brand.addView(FileUi.appIcon(context),new LinearLayout.LayoutParams(dp(32),dp(32)));TextView name=label("文件",21);LinearLayout.LayoutParams word=new LinearLayout.LayoutParams(-2,-2);word.leftMargin=dp(9);brand.addView(name,word);strip.addView(brand);
+        TextView section = label("位置", 11);
+        section.setPadding(dp(4), dp(6), 0, dp(5));
+        strip.addView(section);
         Button[] choices=new Button[3];String[] titles={"本机","外接存储","SMB"};
         for(int i=0;i<3;i++){final int target=i;Button tab=new Button(context);tab.setText(titles[i]);FileUi.button(tab,i==active);
             tab.setCompoundDrawables(FileUi.sidebarIcon(context, i == 2 ? 2 : 1, 21, 20), null, null, null);
             tab.setCompoundDrawablePadding(dp(6));tab.setGravity(Gravity.CENTER_VERTICAL|Gravity.LEFT);LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,dp(35));params.bottomMargin=dp(5);strip.addView(tab,params);choices[i]=tab;
             tab.setOnKeyListener((v,key,event)->{if(event.getAction()==KeyEvent.ACTION_DOWN&&key==KeyEvent.KEYCODE_DPAD_RIGHT){GridView grid=discovery!=null?devices:list;if(grid!=null&&grid.getCount()>0){grid.requestFocus();grid.setSelection(Math.max(0,grid.getSelectedItemPosition()));return true;}}return false;});
             tab.setOnClickListener(v->{if(form!=null)closeForm();if(target==2){discover();return;}closeDiscovery();storageTab=target;home();});}
-        strip.addView(new View(context),new LinearLayout.LayoutParams(1,0,1));if(Build.VERSION.SDK_INT>=21){button(strip,"添加文件夹",()->{closeDiscovery();chooseTree();});if(remember)accessButton=(Button)strip.getChildAt(strip.getChildCount()-1);}button(strip,"刷新",()->{if(discovery!=null)discover();else if(current==null)home();else navigate(current,false);});strip.addView(label("方向键选择\n确定打开\n返回上一级",10));if(remember)browserTabs=choices;else discoveryTabs=choices;return strip;
+        strip.addView(new View(context), new LinearLayout.LayoutParams(1, 0, 1));
+        if (Build.VERSION.SDK_INT >= 21) {
+            Button add = button(strip, "添加文件夹", () -> { closeDiscovery(); chooseTree(); });
+            if (remember) accessButton = add;
+        }
+        button(strip, "刷新", () -> {
+            if (discovery != null) discover();
+            else if (current == null) home();
+            else navigate(current, false);
+        });
+        if (context.getResources().getConfiguration().screenHeightDp >= 360) {
+            TextView help = label("方向键选择 · 确定打开\n返回上一级", 10);
+            help.setGravity(Gravity.CENTER);
+            help.setLineSpacing(dp(2), 1);
+            strip.addView(help, new LinearLayout.LayoutParams(-1, -2));
+        }
+        if (remember) browserTabs = choices;
+        else discoveryTabs = choices;
+        return strip;
     }
     private View withSidebar(LinearLayout content,int active,boolean remember){LinearLayout shell=new LinearLayout(context);shell.setPadding(dp(12),dp(12),dp(12),dp(10));int width=Math.min(dp(166),Math.max(dp(112),context.getResources().getDisplayMetrics().widthPixels/5));shell.addView(tabs(active,remember),new LinearLayout.LayoutParams(width,-1));shell.addView(content,new LinearLayout.LayoutParams(0,-1,1));return shell;}
 }

@@ -9,6 +9,10 @@ import java.io.*;
 public final class SearchFanoutTest {
     static void check(boolean value, String message) { if (!value) throw new AssertionError(message); }
     public static void main(String[] args) throws Exception {
+        check("以他人之名".equals(BoxSearchTitle.cardQuery("msearch:###以他人之名###https://img.example/a.jpg", "替代")), "Poster in search query");
+        check("地理补习课".equals(BoxSearchTitle.cardQuery("msearch:地理补习课###图片", "")), "Metadata in query");
+        check("C# 电影".equals(BoxSearchTitle.cardQuery("msearch:C# 电影", "")), "Plain title changed");
+        check("片名".equals(BoxSearchTitle.cardQuery("msearch:######图片", "片名")), "Empty query");
         String series = BoxSearchTitle.normalize("锦墨风华：穿越后我踹了太子");
         check(BoxSearchTitle.rank(series, "锦墨风华 : 穿越后我踹了太子") == 0, "Exact title missed an alternate separator");
         check(BoxSearchTitle.rank(series, "锦墨风华：穿越后我踹了太子 第 1 集") == 1, "Title prefix is not preferred");

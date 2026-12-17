@@ -26,6 +26,21 @@ public final class BrowseDataTest {
         Field storage=BoxDataCache.class.getDeclaredField("entries");storage.setAccessible(true);Map entries=(Map)storage.get(cache);Object entry=entries.get("page29");
         Constructor constructor=entry.getClass().getDeclaredConstructors()[0];constructor.setAccessible(true);entries.put("page29",constructor.newInstance(data.toString(),System.nanoTime()/1000000-120001));
         check(cache.get("page29")==null,"expired data is refreshed");cache.clear();check(cache.get("page28")==null,"authorization/config invalidation clears data");
-        System.out.println("PASS file display metadata, independent bounded cache copies, expiry and invalidation");
+        BoxDataCache.WarmPage warm = new BoxDataCache.WarmPage("site\ncategory\n1\n{}");
+        check(warm.await(1) == null, "timed-out prefetch falls back to foreground");
+        warm.finish(BoxDataCache.encode(data));
+        JSONObject first = warm.await(1);
+        first.remove("list");
+        check(warm.await(1).has("list"), "foreground owns a private copy");
+        BoxDataCache.WarmPage empty = new BoxDataCache.WarmPage("empty");
+        empty.finish(null);
+        check(empty.await(100) == null, "prefetch failure does not consume a foreground retry");
+        BoxDataCache.WarmPage cancelled = new BoxDataCache.WarmPage("cancelled");
+        Thread.currentThread().interrupt();
+        try {
+            cancelled.await(100);
+            throw new AssertionError("navigation cancellation must interrupt a join");
+        } catch (InterruptedException expected) { /* no foreground retry on cancellation */ }
+        System.out.println("PASS file metadata, bounded cache copies, expiry, invalidation and prefetch joins");
     }
 }

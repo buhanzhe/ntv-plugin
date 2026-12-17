@@ -18,6 +18,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import okhttp3.Response;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -50,12 +51,39 @@ final class JavaSpider implements BoxSource.Spider, LocalSpiderProxy.Source {
         private boolean closed;
         private static final class Loaded {
             final DexClassLoader loader; final long created = System.currentTimeMillis();
-            Loaded(DexClassLoader loader) { this.loader = loader; }
+            final String verifiedPath;
+            Loaded(DexClassLoader loader, File file) {
+                this.loader = loader;
+                this.verifiedPath = file.getAbsolutePath();
+            }
         }
+        // On Dalvik, running CatVod Init again can rebuild a second DEX for
+        // several seconds. Only transfer idle loaders, never a site or its proxy.
+        // Keep both TLS modes separate and revalidate the JAR on every entry.
+        private static final boolean DALVIK = android.os.Build.VERSION.SDK_INT <= 19;
+        private static final LruCache<String, Loaded> idle = new LruCache<>(2);
+        private static final Runnable expireIdle = idle::evictAll;
+        private static final android.os.Handler expiry = DALVIK
+                ? new android.os.Handler(android.os.Looper.getMainLooper()) : null;
         private final LruCache<String, Loaded> loaders = new LruCache<>(6);
+        private final AtomicInteger activeSpiders = new AtomicInteger();
+        private volatile boolean reusable = true;
+
+        void invalidate() {
+            synchronized (idle) {
+                reusable = false;
+                idle.evictAll();
+            }
+        }
+
         private final LruCache<String, Long> incompatibleJars = new LruCache<>(6);
 
-        Jars(Context context, BoxHttp http) { this.context = context; this.http = http; }
+        private final LegacySpiderTls tls;
+        Jars(Context context, BoxHttp http) {
+            this.context = context;
+            this.http = http;
+            tls = LegacySpiderTls.forHost(http.sockets(), android.os.Build.VERSION.SDK_INT);
+        }
 
         synchronized LocalSpiderProxy proxy() throws IOException {
             if (closed || Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException("爬虫加载已取消");
@@ -68,27 +96,49 @@ final class JavaSpider implements BoxSource.Spider, LocalSpiderProxy.Source {
         }
 
         synchronized JavaSpider open(BoxSource.Site site, String specification, String extend, boolean activate, BoxHttp transport) throws Exception {
+            LegacySpiderTls transportTls = tls != null && tls.supports(site.api) ? tls : null;
+            boolean entered = transportTls != null && transportTls.enter();
+            try {
+                return create(site, specification, extend, activate, transport, transportTls);
+            } finally {
+                if (entered) transportTls.leave();
+            }
+        }
+
+        private JavaSpider create(BoxSource.Site site, String specification, String extend, boolean activate,
+                                  BoxHttp transport, LegacySpiderTls transportTls) throws Exception {
             Long incompatibleAt = incompatibleJars.get(specification);
             if (incompatibleAt != null && android.os.SystemClock.elapsedRealtime() - incompatibleAt < 120000L)
                 throw new NativeAbiMismatch(null);
             LocalSpiderProxy proxy = proxy();
             Proxy.configure(proxy.url());
-            Loaded cached = loaders.get(specification);
+            // CatVod keeps static clients in the spider loader. Keep the two
+            // transports isolated regardless of which site is opened first.
+            String loaderKey = transportTls == null ? specification : "legacy-tls\n" + specification;
+            Loaded cached = loaders.get(loaderKey);
             long age = cached == null ? Long.MAX_VALUE : System.currentTimeMillis() - cached.created;
             DexClassLoader loader = cached != null && age >= 0 && (age < 600000
                     || specification.matches("(?is).*;md5;[0-9a-f]{32}")) ? cached.loader : null;
             if (loader == null) {
                 File file = fetch(specification, transport);
                 if (Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException("爬虫加载已取消");
-                loader = new DexClassLoader(file.getPath(), file.getParent(), null, JavaSpider.class.getClassLoader());
-                try {
-                    initializeJar(loader, new SpiderApplication(context.getApplicationContext(), JavaSpider.class.getClassLoader()));
-                } catch (Exception | LinkageError error) {
-                    if (!incompatibleNativeAbi(error)) throw error;
-                    incompatibleJars.put(specification, android.os.SystemClock.elapsedRealtime());
-                    throw new NativeAbiMismatch(error);
+                // The filename is the verified SHA-256. A refreshed URL with the same
+                // content must not consume another slot in Dalvik's LinearAlloc arena.
+                Loaded ready = DALVIK && reusable ? (cached != null ? cached : idle.remove(loaderKey)) : null;
+                if (ready != null && ready.verifiedPath.equals(file.getAbsolutePath())) {
+                    loader = ready.loader;
+                    loaders.put(loaderKey, new Loaded(loader, file));
+                } else {
+                    loader = new DexClassLoader(file.getPath(), file.getParent(), null, JavaSpider.class.getClassLoader());
+                    try {
+                        initializeJar(loader, new SpiderApplication(context.getApplicationContext(), JavaSpider.class.getClassLoader()));
+                    } catch (Exception | LinkageError error) {
+                        if (!incompatibleNativeAbi(error)) throw error;
+                        incompatibleJars.put(specification, android.os.SystemClock.elapsedRealtime());
+                        throw new NativeAbiMismatch(error);
+                    }
+                    loaders.put(loaderKey, new Loaded(loader, file));
                 }
-                loaders.put(specification, new Loaded(loader));
             }
             String name = site.api.substring(4);
             if (!name.matches("[A-Za-z_$][A-Za-z0-9_$]*")) throw new IOException("CatVod 入口名无效");
@@ -100,11 +150,13 @@ final class JavaSpider implements BoxSource.Spider, LocalSpiderProxy.Source {
                 ((Spider) target).attach(context);
                 ((Spider) target).siteKey = site.key;
             }
-            JavaSpider spider = new JavaSpider(target, loader, proxy);
+            JavaSpider spider = new JavaSpider(target, loader, proxy, transportTls);
             try {
                 Method init = optional(type, "init", Context.class, String.class);
                 if (init != null) call(init, target, context, extend);
                 else call(type.getMethod("init", Context.class), target, context);
+                activeSpiders.incrementAndGet();
+                spider.owner = this;
                 if (activate) proxy.set(spider);
                 return spider;
             } catch (Exception | LinkageError ex) {
@@ -163,8 +215,20 @@ final class JavaSpider implements BoxSource.Spider, LocalSpiderProxy.Source {
         }
 
         synchronized void close() {
+            if (closed) return;
             closed = true;
+            if (tls != null) tls.close();
             if (proxy != null) proxy.close();
+            if (DALVIK && activeSpiders.get() == 0 && loaders.size() != 0 && (proxy == null || proxy.idle())) {
+                synchronized (idle) {
+                    if (reusable) {
+                        for (Map.Entry<String, Loaded> entry : loaders.snapshot().entrySet())
+                            idle.put(entry.getKey(), entry.getValue());
+                        expiry.removeCallbacks(expireIdle);
+                        expiry.postDelayed(expireIdle, 120000);
+                    }
+                }
+            }
             loaders.evictAll();
             incompatibleJars.evictAll();
         }
@@ -186,13 +250,16 @@ final class JavaSpider implements BoxSource.Spider, LocalSpiderProxy.Source {
     private final Class<?> type;
     private final ClassLoader loader;
     private final LocalSpiderProxy server;
+    private final LegacySpiderTls tls;
     private boolean musicPrepared;
+    private Jars owner;
 
-    private JavaSpider(Object target, ClassLoader loader, LocalSpiderProxy server) {
+    private JavaSpider(Object target, ClassLoader loader, LocalSpiderProxy server, LegacySpiderTls tls) {
         this.target = target;
         this.type = target.getClass();
         this.loader = loader;
         this.server = server;
+        this.tls = tls;
     }
     boolean prepareMusic() throws Exception {
         if (!musicPrepared) {
@@ -208,6 +275,15 @@ final class JavaSpider implements BoxSource.Spider, LocalSpiderProxy.Source {
     JSONObject musicPlay(BoxHttp http, String id) throws Exception { return MusicSearch.play(target, http, id); }
 
     public JSONObject invoke(String method, Object... args) throws Exception {
+        boolean entered = tls != null && tls.enter();
+        try {
+            return invokeSpider(method, args);
+        } finally {
+            if (entered) tls.leave();
+        }
+    }
+
+    private JSONObject invokeSpider(String method, Object[] args) throws Exception {
         Object result;
         switch (method) {
             case "homeContent":
@@ -249,6 +325,16 @@ final class JavaSpider implements BoxSource.Spider, LocalSpiderProxy.Source {
     }
 
     @Override public Object[] proxy(Map<String, String> query) throws Exception {
+        // Proxy requests run on separate threads from playerContent.
+        boolean entered = tls != null && tls.enter();
+        try {
+            return proxyContent(query);
+        } finally {
+            if (entered) tls.leave();
+        }
+    }
+
+    private Object[] proxyContent(Map<String, String> query) throws Exception {
         Method method = optional(type, "localProxy", Map.class);
         Object[] response = method == null ? null : (Object[]) call(method, target, query);
         if (response != null) return response;
@@ -273,6 +359,9 @@ final class JavaSpider implements BoxSource.Spider, LocalSpiderProxy.Source {
                 if (cleanup != null) call(cleanup, target);
             } catch (Exception | LinkageError ignored) { }
         }
+        Jars active = owner;
+        owner = null;
+        if (active != null) active.activeSpiders.decrementAndGet();
     }
 
     private static Method optional(Class<?> type, String name, Class<?>... args) {

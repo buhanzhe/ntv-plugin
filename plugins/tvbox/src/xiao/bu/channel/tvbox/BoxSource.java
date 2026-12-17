@@ -27,6 +27,7 @@ final class BoxSource implements Closeable {
     private JSONObject config;
     private Site current;
     private Spider spider;
+    private DouDouDirectory.Result recoveredPage;
     private final JavaSpider.Jars jars;
     private final boolean ownsJars;
     private final HuyaLive huya;
@@ -59,6 +60,7 @@ final class BoxSource implements Closeable {
         return session;
     }
     void cancelRequests() { if (!ownsJars) http.cancelRequests(); }
+    void invalidateLoaders() { jars.invalidate(); }
 
     // Called on the browsing worker before subsequent category/detail/play requests.
     void adoptHome(BoxSource prepared) {
@@ -161,11 +163,25 @@ final class BoxSource implements Closeable {
     }
 
     JSONObject home() throws Exception {
+        recoveredPage = null;
         if (spider == null) return cms(null, null, null, 1);
+        JSONObject home;
         try {
-            return spider.invoke("homeContent", true);
+            home = spider.invoke("homeContent", true);
+            if (current.javascript()) DouyuDirectory.fixVoiceFilter(current.ext, home);
+            if ("csp_KanqiuGuard".equals(current.api)) {
+                // This source uses an empty id for "all", which the UI reserves for home.
+                JSONArray categories = home.optJSONArray("class");
+                for (int i = 0; categories != null && i < categories.length(); i++) {
+                    JSONObject row = categories.optJSONObject(i);
+                    if (row != null && "全部直播".equals(row.optString("type_name"))
+                            && row.optString("type_id").isEmpty()) row.put("type_id", ALL_MATCHES);
+                }
+            }
         } catch (JavaSpider.EmptyResponse | org.json.JSONException unavailable) {
             if (!current.java() || Thread.currentThread().isInterrupted()) throw unavailable;
+            JSONObject recovered = recoverDouDou();
+            if (recovered != null) return recovered;
             // CatVod exposes recommendations separately. A broken category response
             // may leave that endpoint usable on the same initialized spider.
             try {
@@ -179,13 +195,53 @@ final class BoxSource implements Closeable {
             }
             throw unavailable;
         }
+        JSONArray categories = home.optJSONArray("class");
+        if (current.java() && DouDouDirectory.supports(current.api, android.os.Build.VERSION.SDK_INT)
+                && (categories == null || categories.length() == 0) && !DouDouDirectory.hasItems(home.optJSONArray("list"))) {
+            JSONObject recovered = recoverDouDou();
+            if (recovered != null) return recovered;
+        }
+        return home;
     }
+
+    private JSONObject recoverDouDou() throws Exception {
+        if (!current.java() || !DouDouDirectory.supports(current.api, android.os.Build.VERSION.SDK_INT)) return null;
+        recoveredPage = DouDouDirectory.recover((id, filters) -> {
+            try {
+                return category(id, 1, filters);
+            } catch (JavaSpider.EmptyResponse empty) {
+                return null;
+            }
+        });
+        return recoveredPage == null ? null : recoveredPage.home;
+    }
+
+    DouDouDirectory.Result recoveredPage() { return recoveredPage; }
 
     JSONObject recommendations() throws Exception {
         return spider == null ? cms(null, null, null, 1) : spider.invoke("homeVideoContent");
     }
 
+    private static final String ALL_MATCHES = "ntv-kanqiu:all";
+
     JSONObject category(String category, int page, JSONObject filters) throws Exception {
+        if (ALL_MATCHES.equals(category) && current != null && "csp_KanqiuGuard".equals(current.api))
+            category = "";
+        if (spider != null && category != null && current != null && current.java()
+                && DouyuDirectory.supports(current.api)) {
+            if (category.startsWith(DouyuDirectory.FOLDER))
+                return DouyuDirectory.load(http, category, page, filters);
+            if ("douyu".equals(category) && page == 1) {
+                try {
+                    JSONObject data = spider.invoke("categoryContent", category, "1", true, filters);
+                    JSONArray items = data.optJSONArray("list");
+                    if (items != null && items.length() > 0) return data;
+                } catch (JavaSpider.EmptyResponse | org.json.JSONException unavailable) {
+                    // Alllive can fail inside its JSON parser before returning a result.
+                }
+                return DouyuDirectory.load(http, category, page, filters);
+            }
+        }
         return spider == null ? cms(category, null, null, page)
                 : spider.invoke("categoryContent", category, String.valueOf(page), true, filters);
     }

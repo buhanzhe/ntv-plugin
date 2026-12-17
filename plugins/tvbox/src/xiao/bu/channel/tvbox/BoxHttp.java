@@ -21,6 +21,7 @@ final class BoxHttp {
     private final OkHttpClient client;
 
     BoxHttp(OkHttpClient client) { this.client = client; }
+    javax.net.ssl.SSLSocketFactory sockets() { return client.sslSocketFactory(); }
     BoxHttp isolated() {
         return new BoxHttp(client.newBuilder().dispatcher(new okhttp3.Dispatcher()).build());
     }
@@ -87,13 +88,19 @@ final class BoxHttp {
     }
 
     Response probeMedia(HttpUrl address, JSONObject headers) throws Exception {
-        Request.Builder request = new Request.Builder().url(address);
-        headers(request, headers);
-        return client.newBuilder().callTimeout(4, TimeUnit.SECONDS).build().newCall(request.build()).execute();
+        return probeMedia(address, headers, false);
     }
 
-    void checkPlayback(HttpUrl address, JSONObject headers, boolean playlist) throws Exception {
-        try (Response response = probeMedia(address, headers)) {
+    private Response probeMedia(HttpUrl address, JSONObject headers, boolean slowManifest) throws Exception {
+        Request.Builder request = new Request.Builder().url(address);
+        headers(request, headers);
+        OkHttpClient.Builder probe = client.newBuilder().callTimeout(slowManifest ? 10 : 4, TimeUnit.SECONDS);
+        if (slowManifest) probe.readTimeout(10, TimeUnit.SECONDS);
+        return probe.build().newCall(request.build()).execute();
+    }
+
+    void checkPlayback(HttpUrl address, JSONObject headers, boolean playlist, boolean slowManifest) throws Exception {
+        try (Response response = probeMedia(address, headers, slowManifest)) {
             if (!response.isSuccessful()) throw new IOException("线路暂不可用（HTTP " + response.code() + "）");
             ResponseBody body = response.body();
             if (body == null || body.contentLength() == 0) throw new IOException("线路没有返回媒体内容");

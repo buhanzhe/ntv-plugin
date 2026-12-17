@@ -23,6 +23,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -45,6 +46,30 @@ final class LocalSpiderProxy implements Closeable {
     private final ThreadPoolExecutor worker = new ThreadPoolExecutor(2, 4, 30, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(2));
     private volatile Source spider;
+    private PlaylistRequest playlistRequest;
+
+    // The host can time out before a Java spider has finished assembling its first
+    // HLS manifest. Share that work with a retry, never with another site or URL.
+    private static final class PlaylistRequest {
+        final Source owner;
+        final HttpUrl url;
+        final CountDownLatch done = new CountDownLatch(1);
+        final long started = System.nanoTime();
+        volatile long completed;
+        Object[] replay;
+
+        PlaylistRequest(Source owner, HttpUrl url) {
+            this.owner = owner;
+            this.url = url;
+        }
+
+        boolean matches(Source source, HttpUrl address) {
+            long end = completed;
+            long age = System.nanoTime() - (end == 0 ? started : end);
+            return owner == source && url.equals(address)
+                    && age < TimeUnit.MILLISECONDS.toNanos(end == 0 ? 24000 : 1500);
+        }
+    }
 
     LocalSpiderProxy() throws IOException {
         new Thread(this::listen, "tvbox-proxy").start();
@@ -76,8 +101,14 @@ final class LocalSpiderProxy implements Closeable {
                 || "m3u8".equalsIgnoreCase(url.queryParameter("type"));
     }
 
-    void set(Source source) { spider = source; }
-    void clear(Source source) { if (spider == source) spider = null; }
+    synchronized void set(Source source) {
+        playlistRequest = null;
+        spider = source;
+    }
+
+    synchronized void clear(Source source) {
+        if (spider == source) set(null);
+    }
 
     synchronized String attach(String session, Source source) throws IOException {
         if (listener.isClosed()) throw new IOException("播放代理已关闭");
@@ -124,7 +155,11 @@ final class LocalSpiderProxy implements Closeable {
                     arguments.put(key, header.substring(colon + 1).trim());
             }
             Object[] result;
-            try { result = source.proxy(arguments); }
+            try {
+                boolean manifest = route.equals(path) && "GET".equals(line[0]) && requestsPlaylist(url)
+                        && !arguments.containsKey("range") && !arguments.containsKey("if-range");
+                result = manifest ? playlist(source, url, arguments) : source.proxy(arguments);
+            }
             catch (Exception | LinkageError error) {
                 response(output, 502, "text/plain", null, null, false);
                 return;
@@ -145,6 +180,60 @@ final class LocalSpiderProxy implements Closeable {
             response(output, code, mime, stream, headers, "GET".equals(line[0]), playlistProxy);
         } catch (IOException | RuntimeException ignored) {
         } finally { remove(socket); }
+    }
+
+    private Object[] playlist(Source source, HttpUrl url, Map<String, String> arguments) throws Exception {
+        PlaylistRequest request;
+        boolean first;
+        synchronized (this) {
+            first = playlistRequest == null || !playlistRequest.matches(source, url);
+            if (first) playlistRequest = new PlaylistRequest(source, url);
+            request = playlistRequest;
+        }
+        if (!first) {
+            if (!request.done.await(8, TimeUnit.SECONDS)) throw new IOException("播放清单仍在加载");
+            if (request.replay != null) return request.replay;
+            // An arbitrary stream belongs to the original client, so do not read it twice.
+            return source.proxy(arguments);
+        }
+        try {
+            Object[] response = source.proxy(arguments);
+            request.replay = bufferedPlaylist(response);
+            return request.replay == null ? response : request.replay;
+        } finally {
+            request.completed = System.nanoTime();
+            request.done.countDown();
+            synchronized (this) {
+                if (playlistRequest == request && request.replay == null) playlistRequest = null;
+            }
+        }
+    }
+
+    private static Object[] bufferedPlaylist(Object[] response) throws IOException {
+        if (response == null || response.length < 3 || !Integer.valueOf(200).equals(response[0])) return null;
+        // Only replay already buffered, small manifests. Segments and arbitrary streams
+        // remain on the normal streaming path, without reading them into memory.
+        Object body = response[2];
+        int limit = 256 * 1024;
+        byte[] bytes;
+        if (body instanceof byte[]) {
+            bytes = (byte[]) body;
+            if (bytes.length > limit) return null;
+        } else if (body instanceof ByteArrayInputStream) {
+            ByteArrayInputStream stream = (ByteArrayInputStream) body;
+            int length = stream.available();
+            if (length <= 0 || length > limit) return null;
+            bytes = new byte[length];
+            stream.mark(length);
+            int count = stream.read(bytes, 0, length);
+            stream.reset();
+            if (count != length) return null;
+        } else return null;
+        if (!isPlaylist(new BufferedInputStream(new ByteArrayInputStream(bytes), 32))) return null;
+        if (body instanceof ByteArrayInputStream) ((ByteArrayInputStream) body).close();
+        Object[] copy = response.clone();
+        copy[2] = bytes;
+        return copy;
     }
 
     private static String routePath(String path) {
@@ -243,7 +332,10 @@ final class LocalSpiderProxy implements Closeable {
         try { socket.close(); } catch (IOException ignored) { }
     }
 
+    boolean idle() { return worker.getActiveCount() == 0; }
+
     public synchronized void close() {
+        playlistRequest = null;
         spider = null;
         sessions.clear();
         try { listener.close(); } catch (IOException ignored) { }

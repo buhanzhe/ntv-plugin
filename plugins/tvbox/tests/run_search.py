@@ -19,6 +19,23 @@ for name in ['json.jar','okhttp.jar','okio.jar']:
 classpath=os.pathsep.join(map(str,libraries))
 sources=[ROOT/'plugins/tvbox/src/xiao/bu/channel/tvbox'/n for n in ['SearchFanout.java','BoxSearchTitle.java','SpiderJarCache.java','MusicSearch.java','BoxHttp.java']]
 sources.append(Path(__file__).with_name('SearchFanoutTest.java'))
+sources.append(ROOT/'plugins/tvbox/src/xiao/bu/channel/tvbox/LocalSpiderProxy.java')
+sources.append(Path(__file__).with_name('LocalSpiderProxyTest.java'))
+sources.extend(ROOT/'plugins/tvbox/src/xiao/bu/channel/tvbox'/n for n in ['DouyuDirectory.java','DouDouDirectory.java','BoxDataCache.java','LegacySpiderTls.java'])
+sources.append(Path(__file__).with_name('TvBoxCompatibilityTest.java'))
+# A stock JVM always loads java.* from its boot path. Relocate the exact
+# fallback sources for the desktop test so it cannot silently test the JDK.
+for source in (ROOT/'plugins/tvbox/legacy-api').rglob('*.java'):
+    target=OUT/'relocated'/source.name
+    target.parent.mkdir(exist_ok=True)
+    code=source.read_text(encoding='utf-8').replace('package java.', 'package compat.java.',1)
+    code=code.replace('package compat.java.util;', 'package compat.java.util; import java.util.Arrays; import java.util.Comparator;')
+    code=code.replace('package compat.java.nio.charset;', 'package compat.java.nio.charset; import java.nio.charset.Charset;')
+    target.write_text(code,encoding='utf-8')
+    sources.append(target)
 sources.extend(Path(__file__).with_name('stubs').rglob('*.java'))
 subprocess.run([str(JAVA/'javac'),'-encoding','UTF-8','--release','8','-cp',classpath,'-d',str(OUT),*map(str,sources)],check=True)
 subprocess.run([str(JAVA/'java'),'-cp',classpath+os.pathsep+str(OUT),'xiao.bu.channel.tvbox.SearchFanoutTest'],check=True)
+subprocess.run([str(JAVA/'java'),'-cp',classpath+os.pathsep+str(OUT),'xiao.bu.channel.tvbox.TvBoxCompatibilityTest'],check=True)
+
+subprocess.run([str(JAVA/'java'),'-cp',classpath+os.pathsep+str(OUT),'xiao.bu.channel.tvbox.LocalSpiderProxyTest'],check=True)

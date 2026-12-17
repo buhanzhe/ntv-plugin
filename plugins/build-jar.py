@@ -152,7 +152,7 @@ def build(args):
     is_python = args.plugin == "python"
     info = (dict(api=1, version=4, minSdk=14 if arm32 else 24, entry="xiao.bu.python.RuntimePlugin",
                  abis=[args.abi], pythonVersion="3.11.17" if arm32 else PYTHON_VERSION)
-            if is_python else dict(api=1, version=14, minSdk=14, entry="xiao.bu.channel.tvbox.TvBoxPlugin",
+            if is_python else dict(api=1, version=15, minSdk=14, entry="xiao.bu.channel.tvbox.TvBoxPlugin",
                                    native=True, hostCapability="VodHost", blockHostChannelClick=True))
     android = args.sdk / "platforms/android-34/android.jar"
     classes = output / "classes"
@@ -168,6 +168,9 @@ def build(args):
     bundled_jars = []
     sources = sorted((folder / "src").rglob("*.java"))
     if not is_python:
+        # Gson lives in TVBox's parent-first loader, above the individual spider
+        # loaders. Put the API 19 fallbacks here so both can resolve them.
+        sources.extend(sorted((folder / "legacy-api").rglob("*.java")))
         bl_ui = PLUGINS / "bl/src/xiao/bu/channel/bl"
         sources.extend(bl_ui / name for name in ("BlUi.java", "BlTheme.java", "BlFrameStats.java", "DashCodecWarmup.java"))
         cache = Path.home() / ".gradle/caches/modules-2/files-2.1"

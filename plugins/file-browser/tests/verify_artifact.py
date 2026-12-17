@@ -24,7 +24,9 @@ with zipfile.ZipFile(jar) as archive:
     platform = HERE.parents[1] / '.codex-tmp/file-browser/android14.jar'
     with zipfile.ZipFile(platform) as android:
         legacy_types = {'L' + n[:-6] + ';' for n in android.namelist() if n.endswith('.class')}
-    guarded_types = {'Landroid/provider/DocumentsContract;', 'Landroid/content/UriPermission;',
+    guarded_types = {'Landroid/provider/DocumentsContract;',
+                     'Landroid/net/Network;', 'Landroid/net/NetworkCapabilities;',
+                     'Landroid/net/LinkAddress;', 'Landroid/net/LinkProperties;', 'Landroid/content/UriPermission;',
                      'Landroid/app/AppOpsManager;', 'Landroid/media/MediaDataSource;',
                      'Landroid/security/KeyPairGeneratorSpec;', 'Landroid/security/KeyPairGeneratorSpec$Builder;'}
     for name in types:
